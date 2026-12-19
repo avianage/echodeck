@@ -5,9 +5,9 @@ WORKDIR /app
 # transcodes audio into Opus for Discord voice; yt-dlp downloads audio
 # and pipes directly to ffmpeg (bypasses URL resolution and expiry issues).
 RUN apk add --no-cache python3 build-base ffmpeg yt-dlp
-# Overwrite the apk-installed yt-dlp with the same pre-downloaded binary
+# Overwrite the apk-installed yt-dlp with the latest release (downloaded at build time)
 # the app image uses, to ensure version parity.
-COPY bin/yt-dlp /usr/local/bin/yt-dlp
+ADD --chmod=755 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp /usr/local/bin/yt-dlp
 
 COPY bot/package*.json ./
 RUN for i in $(seq 1 10); do \

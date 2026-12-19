@@ -45,7 +45,9 @@ WORKDIR /app
 RUN apk add --no-cache python3 ffmpeg yt-dlp
 # Overwrite the apk-installed yt-dlp with the latest binary (pre-downloaded on
 # the host by the deploy script to avoid Docker bridge network issues).
-COPY bin/yt-dlp /usr/local/bin/yt-dlp
+# latest yt-dlp at build time (YouTube breaks old versions; the binary isn't in git)
+RUN wget -qO /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
+    && chmod 755 /usr/local/bin/yt-dlp && /usr/local/bin/yt-dlp --version
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
