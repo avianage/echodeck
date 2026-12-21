@@ -1,0 +1,85 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const DEFAULT_BASE_URL = 'https://echodeck.avianage.in';
+const PLAYER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SNOWFLAKE = /^\d{17,20}$/;
+const KEY = /^ed_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$/;
+
+export class ConfigError extends Error {}
+
+function integer(env, name, fallback, min, max) {
+  const raw = (env[name] ?? '').trim();
+  if (!raw) return fallback;
+  if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+    throw new ConfigError(`${name} must be a whole number from ${min} to ${max}`);
+  }
+  return Number(raw);
+}
+
+function baseUrl(raw) {
+  const value = (raw ?? '').trim().replace(/\/+$/, '') || DEFAULT_BASE_URL;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    url = null;
+  }
+  // https only: the key would otherwise cross the network unencrypted.
+  if (!url || url.protocol !== 'https:' || url.username || url.password || value !== url.origin) {
+    throw new ConfigError('ECHODECK_BASE_URL must look like https://host, with no path');
+  }
+  return value;
+}
+
+/** Reads and checks the environment. Messages name the variable, never its value. */
+export function loadConfig(env) {
+  const missing = [
+    'DISCORD_PLAYER_TOKEN',
+    'DISCORD_GUILD_ID',
+    'DISCORD_VOICE_CHANNEL_ID',
+    'ECHODECK_PLAYER_KEY',
+  ].filter((name) => !(env[name] ?? '').trim());
+  if (missing.length) throw new ConfigError(`Missing required settings: ${missing.join(', ')}`);
+
+  const token = env.DISCORD_PLAYER_TOKEN.trim();
+  if (/\s/.test(token) || /^bot /i.test(token)) {
+    throw new ConfigError('DISCORD_PLAYER_TOKEN must be the bare bot token');
+  }
+  for (const name of ['DISCORD_GUILD_ID', 'DISCORD_VOICE_CHANNEL_ID']) {
+    if (!SNOWFLAKE.test(env[name].trim())) throw new ConfigError(`${name} must be a Discord id`);
+  }
+  const playerKey = env.ECHODECK_PLAYER_KEY.trim();
+  if (!KEY.test(playerKey)) {
+    throw new ConfigError('ECHODECK_PLAYER_KEY is not a complete EchoDeck key (ed_...)');
+  }
+
+  let cookiesFile = (env.YTDLP_COOKIES_FILE ?? '').trim() || null;
+  if (cookiesFile) {
+    if (!path.isAbsolute(cookiesFile)) {
+      throw new ConfigError('YTDLP_COOKIES_FILE must be an absolute path');
+    }
+    cookiesFile = path.resolve(cookiesFile);
+    const relative = path.relative(PLAYER_DIR, cookiesFile);
+    if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+      throw new ConfigError('YTDLP_COOKIES_FILE must be outside the player folder');
+    }
+  }
+
+  return {
+    discordToken: token,
+    guildId: env.DISCORD_GUILD_ID.trim(),
+    voiceChannelId: env.DISCORD_VOICE_CHANNEL_ID.trim(),
+    baseUrl: baseUrl(env.ECHODECK_BASE_URL),
+    playerKey,
+    // 2000 ms minimum keeps polling (plus advances) inside the API's 60 a minute per key.
+    pollIntervalMs: integer(env, 'POLL_INTERVAL_MS', 2500, 2000, 60000),
+    emptyGraceSeconds: integer(env, 'EMPTY_GRACE_SECONDS', 300, 0, 86400),
+    ytdlpPath: (env.YTDLP_PATH ?? '').trim() || 'yt-dlp',
+    ffmpegPath: (env.FFMPEG_PATH ?? '').trim() || 'ffmpeg',
+    cookiesFile,
+  };
+}
+
+/** Secret values, for the logger to remove. */
+export const secretsOf = (config) => [config.discordToken, config.playerKey];
