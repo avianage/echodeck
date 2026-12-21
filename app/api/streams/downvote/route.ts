@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { authOptions } from '@/app/lib/auth';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { isRateLimited } from '@/app/lib/rateLimit';
 import { isRecordNotFoundError } from '@/app/lib/prismaErrors';
 import { logger } from '@/lib/logger';
@@ -116,6 +117,8 @@ export async function POST(req: NextRequest) {
     } catch (err) {
       if (!isRecordNotFoundError(err)) throw err;
     }
+
+    await notifyRoomChanged(stream.userId); // votes reorder the queue
 
     return new Response(null, { status: 204 }); // was: 200, now: 204 (deletion)
   } catch (error: unknown) {

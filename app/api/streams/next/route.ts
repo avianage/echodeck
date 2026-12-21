@@ -5,6 +5,7 @@ import { authOptions } from '@/app/lib/auth';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
 import { broadcastEvent } from '@/app/lib/broadcastEvent';
+import { findNextPlayable, lockRoom } from '@/app/lib/roomState';
 
 interface SessionUser {
   id?: string;
@@ -55,9 +56,10 @@ export async function GET(req: NextRequest) {
 
   const requestedStreamId = req.nextUrl.searchParams.get('streamId');
 
-  // Check the blocklist against a small batch of leading candidates instead
-  // of pulling the entire blockedVideo table into memory on every skip.
-  const CANDIDATE_BATCH_SIZE = 20;
+  // The track the caller believes is playing. If the room has already moved on
+  // (say echo-player advanced it first), this request must not advance again.
+  const fromStreamId = req.nextUrl.searchParams.get('fromStreamId');
+
   let mostUpvotedStream: Awaited<ReturnType<typeof prismaClient.stream.findFirst>> = null;
 
   if (requestedStreamId) {
@@ -77,29 +79,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ message: 'That track is unavailable' }, { status: 404 });
     }
   } else {
-    let skip = 0;
-    for (;;) {
-      const candidates = await prismaClient.stream.findMany({
-        where: { userId: creatorId, played: false },
-        orderBy: [{ upvotes: { _count: 'desc' } }, { createdAt: 'asc' }],
-        take: CANDIDATE_BATCH_SIZE,
-        skip,
-      });
-
-      if (candidates.length === 0) break;
-
-      const blocked = await prismaClient.blockedVideo.findMany({
-        where: { videoId: { in: candidates.map((c) => c.extractedId) } },
-        select: { videoId: true },
-      });
-      const blockedSet = new Set(blocked.map((b) => b.videoId));
-
-      mostUpvotedStream = candidates.find((c) => !blockedSet.has(c.extractedId)) ?? null;
-      if (mostUpvotedStream) break;
-      if (candidates.length < CANDIDATE_BATCH_SIZE) break;
-      skip += CANDIDATE_BATCH_SIZE;
-    }
-
+    mostUpvotedStream = await findNextPlayable(prismaClient, creatorId);
     if (!mostUpvotedStream) {
       return NextResponse.json({ message: 'No stream found' }, { status: 404 });
     }
@@ -111,14 +91,18 @@ export async function GET(req: NextRequest) {
   // both act on the same `mostUpvotedStream` before either commits, double-
   // advancing the queue. A transaction with a `played: false` guard on the
   // update makes the second racer's update affect zero rows instead.
+  // The room lock makes web and agent advances take turns.
   const advanced = await prismaClient.$transaction(async (tx) => {
+    await lockRoom(tx, creatorId);
+    const previous = await tx.currentStream.findUnique({ where: { userId: creatorId } });
+    if (fromStreamId && previous?.streamId && previous.streamId !== fromStreamId) return false;
+
     const result = await tx.stream.updateMany({
       where: { id: mostUpvotedStream.id, played: false },
       data: { played: true, playedTs: new Date() },
     });
     if (result.count === 0) return false;
 
-    const previous = await tx.currentStream.findUnique({ where: { userId: creatorId } });
     if (previous?.streamId) {
       // The Stream row we're advancing away from was the previous "current"
       // track — close out its isLive/endedAt now that it's no longer playing.
@@ -134,7 +118,7 @@ export async function GET(req: NextRequest) {
 
     await tx.currentStream.upsert({
       where: { userId: creatorId },
-      update: { streamId: mostUpvotedStream.id },
+      update: { streamId: mostUpvotedStream.id, stateVersion: { increment: 1 } },
       create: { userId: creatorId, streamId: mostUpvotedStream.id },
     });
     return true;

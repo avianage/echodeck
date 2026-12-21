@@ -12,6 +12,8 @@ jest.mock('@/app/lib/db', () => ({
   prismaClient: {
     $transaction: jest.fn(),
     $queryRaw: jest.fn(),
+    $executeRaw: jest.fn(),
+    agentAuditLog: { create: jest.fn() },
     apiKey: { findUnique: jest.fn(), update: jest.fn() },
     user: { findUnique: jest.fn() },
     blockedVideo: { findUnique: jest.fn() },

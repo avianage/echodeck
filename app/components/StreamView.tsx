@@ -1098,6 +1098,8 @@ export default function StreamView({
       setPlayNextLoader(true);
       const params = new URLSearchParams({ creatorId });
       if (streamId) params.set('streamId', streamId);
+      // Lets the server ignore this if the room has already moved on.
+      else if (currentVideoIdRef.current) params.set('fromStreamId', currentVideoIdRef.current);
       const response = await fetch(`/api/streams/next?${params.toString()}`, { method: 'GET' });
 
       if (!response.ok) {

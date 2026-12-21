@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 
 // Pure key helpers, kept free of app imports so scripts/agent-key.ts can use them.
 
-export const API_KEY_SCOPES = ['queue:read', 'queue:add'] as const;
+export const API_KEY_SCOPES = [
+  'queue:read',
+  'queue:add',
+  'queue:remove',
+  'playback:control',
+  'player:state',
+] as const;
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 // ed_<8 hex chars>_<32 random bytes, base64url>

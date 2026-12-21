@@ -164,6 +164,9 @@ model CurrentStream {
   mode            String   @default("BROADCAST") // "BROADCAST" | "JAM" — fixed at session start
   slowModeSeconds Int      @default(0) // chat cooldown per non-mod sender; 0 = off, adjustable mid-session
   pinnedMessageId String?
+  // Changes whenever the room's track, pause state or queue does; polled by
+  // echo-player. Bump it with bumpStateVersion (app/lib/roomState.ts).
+  stateVersion    Int      @default(1)
   stream          Stream?  @relation(fields: [streamId], references: [id])
   user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
@@ -350,4 +353,18 @@ model ApiKey {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+// What each agent key changed. Plain ids, no relations: the history must
+// outlive the key, user or track it mentions.
+model AgentAuditLog {
+  id        String   @id @default(cuid())
+  keyId     String
+  userId    String
+  action    String
+  streamId  String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([keyId, createdAt])
 }

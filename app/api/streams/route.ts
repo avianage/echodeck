@@ -11,6 +11,7 @@ import { getSpotifyApi, getUserSpotifyApi } from '@/app/lib/spotify';
 import { isRateLimited } from '@/app/lib/rateLimit';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { getValidSpotifyToken } from '@/app/lib/spotifyToken';
 import type { SpotifyTrack, YouTubeVideoDetails, YouTubeThumbnail } from '@/types';
 import { logger } from '@/lib/logger';
@@ -408,6 +409,8 @@ export async function POST(req: NextRequest) {
         isPublic: data.isPublic ?? creator.isPublic,
       },
     });
+
+    await notifyRoomChanged(data.creatorId);
 
     // Fire-and-forget: warm the yt-dlp resolve cache now so the player gets
     // a near-instant cache hit instead of waiting for a cold yt-dlp spawn

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { authOptions } from '@/app/lib/auth';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { isRateLimited } from '@/app/lib/rateLimit';
 import { isUniqueConstraintError } from '@/app/lib/prismaErrors';
 import { logger } from '@/lib/logger';
@@ -120,6 +121,8 @@ export async function POST(req: NextRequest) {
       }
       throw err;
     }
+
+    await notifyRoomChanged(stream.userId); // votes reorder the queue
 
     return NextResponse.json(
       { message: 'Upvoted successfully!' },

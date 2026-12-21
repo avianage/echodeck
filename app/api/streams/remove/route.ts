@@ -4,6 +4,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { broadcastEvent } from '@/app/lib/broadcastEvent';
 
 export async function POST(req: NextRequest) {
@@ -36,6 +37,7 @@ export async function POST(req: NextRequest) {
     await prismaClient.stream.delete({
       where: { id: streamId },
     });
+    await notifyRoomChanged(stream.userId);
 
     if (role === 'MODERATOR') {
       await broadcastEvent(

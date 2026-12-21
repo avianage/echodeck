@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authOptions } from '@/app/lib/auth';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { z } from 'zod';
 
 interface SessionUser {
@@ -84,6 +85,8 @@ export async function POST(
       bigImg,
     },
   });
+
+  await notifyRoomChanged(stream.userId);
 
   return NextResponse.json({ stream: updated });
 }

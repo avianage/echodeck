@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type { z } from 'zod';
 import { AgentQuerySchema, type AgentTrack } from '@/app/lib/agentSchemas';
 import { containsTrackLink, resolveMixedTrackLines } from '@/app/lib/playlistResolve';
 
@@ -19,20 +20,34 @@ export function toAgentTrack(
   return { id, title, type, url, extractedId, thumbnail: smallImg };
 }
 
-/** Reads { query } from the body and resolves it, or returns the error response to send. */
-export async function resolveQueryFromBody(req: NextRequest): Promise<AgentTrack | NextResponse> {
+/** Validates the JSON body (an empty one counts as {}), or returns the error response to send. */
+export async function readBody<T extends z.ZodTypeAny>(
+  req: NextRequest,
+  schema: T,
+): Promise<z.infer<T> | NextResponse> {
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse((await req.text()) || '{}');
   } catch {
     return NextResponse.json({ message: 'Invalid JSON body' }, { status: 400 });
   }
 
-  const parsed = AgentQuerySchema.safeParse(body);
+  const parsed = schema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ message: parsed.error.issues[0].message }, { status: 400 });
+    const { message, path } = parsed.error.issues[0];
+    return NextResponse.json(
+      { message: message === 'Required' ? `${path.join('.')} is required` : message },
+      { status: 400 },
+    );
   }
-  const { query } = parsed.data;
+  return parsed.data;
+}
+
+/** Reads { query } from the body and resolves it, or returns the error response to send. */
+export async function resolveQueryFromBody(req: NextRequest): Promise<AgentTrack | NextResponse> {
+  const body = await readBody(req, AgentQuerySchema);
+  if (body instanceof NextResponse) return body;
+  const { query } = body;
 
   // The resolver would treat any other link (a playlist, say) as search text
   // and return an unrelated song, so refuse it instead.

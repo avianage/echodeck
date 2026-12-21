@@ -3,7 +3,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prismaClient } from '@/app/lib/db';
 import { requireApiKey } from '@/app/lib/apiKey';
 import type { AgentQueueItem } from '@/app/lib/agentSchemas';
+import { writeAgentAudit } from '@/app/lib/agentAudit';
 import { AGENT_TRACK_SELECT, resolveQueryFromBody, toAgentTrack } from '@/app/lib/agentTracks';
+import { bumpStateVersion, lockRoom } from '@/app/lib/roomState';
 import { logger } from '@/lib/logger';
 
 const MAX_QUEUE_LENGTH = parseInt(process.env.MAX_QUEUE_LENGTH || '200', 10);
@@ -53,9 +55,9 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await prismaClient.$transaction(async (tx) => {
-      // Lock the room's user row so parallel adds take turns: each one counts
-      // only after the previous insert has committed, so the cap holds.
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+      // Parallel adds take turns: each one counts only after the previous
+      // insert has committed, so the cap holds.
+      await lockRoom(tx, userId);
 
       // Same rule as the web app: only a creator can add to their own room.
       const room = await tx.user.findUnique({
@@ -67,7 +69,7 @@ export async function POST(req: NextRequest) {
       const queued = await tx.stream.count({ where: { userId, played: false } });
       if (queued >= MAX_QUEUE_LENGTH) return 'full' as const;
 
-      return tx.stream.create({
+      const created = await tx.stream.create({
         data: {
           userId,
           addedById: userId,
@@ -81,6 +83,9 @@ export async function POST(req: NextRequest) {
         },
         select: AGENT_TRACK_SELECT,
       });
+      await bumpStateVersion(tx, userId);
+      await writeAgentAudit(tx, { keyId, userId, action: 'queue:add', streamId: created.id });
+      return created;
     });
 
     if (result === 'not-creator') {

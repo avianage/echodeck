@@ -141,6 +141,18 @@ npx tsx scripts/agent-key.ts list
 npx tsx scripts/agent-key.ts revoke <id|prefix>
 ```
 
+| Scope | Allows |
+|---|---|
+| `queue:read` | `GET /queue`, `GET /now-playing`, `POST /resolve` |
+| `queue:add` | `POST /queue` |
+| `queue:remove` | `DELETE /queue/{id}` |
+| `playback:control` | `POST /skip`, `POST /playback` |
+| `player:state` | `GET /player-state`, `POST /player/advance` (for echo-player) |
+
+A key's scopes are fixed: to change them, create a new key and revoke the old one. Give echo-player its own key.
+
+**Player loop:** poll `GET /player-state?sinceVersion=<last version>` every 2 seconds or slower; the default limit is 60 requests per minute per key. When `current` is null and `next` is not empty, call `POST /player/advance` with `{ "finishedStreamId": null }` to start. When a track ends, call it with that track's id. Repeating either call is safe. Changes made through the API are recorded in `AgentAuditLog`.
+
 `create` makes the `echo_agent` service user if it is missing and prints the key once; only its hash is stored.
 
 ### Health Check

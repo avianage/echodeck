@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authOptions } from '@/app/lib/auth';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { broadcastToStream } from '@/app/lib/sseManager';
 
 interface SessionUser {
@@ -68,6 +69,7 @@ export async function POST(
     })),
   });
 
+  await notifyRoomChanged(creatorId);
   broadcastToStream(creatorId, { type: 'queue_updated' });
 
   return NextResponse.json({ message: 'Playlist added to queue', trackCount: playlist.tracks.length });
