@@ -1,0 +1,27 @@
+# Tests for mcp/ only. Needs no secrets and deploys nothing.
+name: MCP tests
+on:
+  push:
+    paths: ["mcp/**", ".github/workflows/mcp-tests.yml"]
+  pull_request:
+    paths: ["mcp/**", ".github/workflows/mcp-tests.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: ruff check . && ruff format --check .
+      - run: pytest

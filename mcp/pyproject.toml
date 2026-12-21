@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "echodeck-mcp"
+version = "0.1.0"
+description = "MCP server that lets an agent control its own EchoDeck room"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  # 2.x renames FastMCP and replaces httpx, so moving to it is a deliberate change.
+  "mcp>=1.30,<2",
+  "httpx>=0.27.1,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[project.scripts]
+echodeck-mcp = "echodeck_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/echodeck_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]
