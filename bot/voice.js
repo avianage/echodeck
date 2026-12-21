@@ -72,8 +72,10 @@ function spawnPipeline(videoId) {
     '--no-check-certificate',
     '--js-runtimes', 'node',
     '--extractor-args', 'youtube:player_client=web_embedded',
-    '--retries', '2',
-    '--fragment-retries', '2',
+    '--retries', '10',
+    '--fragment-retries', '10',
+    '--retry-sleep', '1',
+    '--socket-timeout', '30',
   ];
   if (process.env.YTDLP_COOKIES_FILE) {
     ytdlpArgs.push('--cookies', process.env.YTDLP_COOKIES_FILE);
@@ -108,11 +110,26 @@ function spawnPipeline(videoId) {
     if (err.code !== 'EPIPE') console.error('[pipeline] stdin error:', err);
   });
 
+  const pipeline = { ffmpeg, ytdlp, ytdlpFailed: false };
+
   ytdlp.stdout.pipe(ffmpeg.stdin);
   // If yt-dlp exits with an error, close ffmpeg's stdin so it doesn't hang.
-  ytdlp.on('exit', (code) => { if (code !== 0) ffmpeg.stdin.end(); });
+  // A non-zero exit here means the download was incomplete — ffmpeg will
+  // still exit cleanly on the truncated stream, so playNext checks this flag
+  // when ffmpeg closes to tell a truncated track apart from a full one.
+  ytdlp.on('exit', (code) => {
+    if (code !== 0) {
+      pipeline.ytdlpFailed = true;
+      ytdlp.stdout.unpipe(ffmpeg.stdin);
+      ffmpeg.stdin.end();
+      // Don't wait for ffmpeg to notice the truncated/corrupt stream on its
+      // own — its demuxer can spend minutes trying to resync before giving
+      // up. Kill it immediately so playback advances promptly.
+      ffmpeg.kill('SIGKILL');
+    }
+  });
 
-  return { ffmpeg, ytdlp };
+  return pipeline;
 }
 
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -165,8 +182,18 @@ async function playNext(session) {
     return;
   }
 
-  const { ffmpeg, ytdlp } = spawnPipeline(videoId);
-  log(`[play] pipeline started for ${videoId}`);
+  startTrack(session, current, videoId);
+  announceNowPlaying(session, current);
+}
+
+// Spawns the download/transcode pipeline for a single track and wires up its
+// error/close handlers. Broken out from playNext so a transient yt-dlp
+// failure can retry the same track once (retrying = true) before it's
+// counted as a real failure and the queue advances.
+function startTrack(session, current, videoId, retrying = false) {
+  const pipeline = spawnPipeline(videoId);
+  const { ffmpeg, ytdlp } = pipeline;
+  log(`[play] pipeline started for ${videoId}${retrying ? ' (retry)' : ''}`);
 
   // Attached synchronously before the processes are stored in session state.
   // spawn() does not throw for a bad binary — errors surface asynchronously
@@ -199,6 +226,29 @@ async function playNext(session) {
     if (code !== 0 && !session.stopped && session.ffmpeg === ffmpeg) {
       console.error(`[ffmpeg] exited code ${code} for "${current.title || 'Untitled'}" (${videoId})`);
     }
+
+    // ffmpeg exits cleanly even on a truncated stream, so a failed yt-dlp
+    // download otherwise looks like a normal end-of-track. Surface it here.
+    if (pipeline.ytdlpFailed && !session.stopped && session.ffmpeg === ffmpeg) {
+      // First failure on this track: retry it once before treating it as a
+      // real failure — most cutoffs are transient network hiccups, not a
+      // genuinely unplayable video.
+      if (!retrying) {
+        log(`[yt-dlp] download failed for "${current.title || 'Untitled'}" (${videoId}), retrying once`);
+        startTrack(session, current, videoId, true);
+        return;
+      }
+
+      console.error(`[yt-dlp] download failed for "${current.title || 'Untitled'}" (${videoId}), track may have cut short`);
+      session.consecutiveFailures = (session.consecutiveFailures || 0) + 1;
+      session.textChannel
+        ?.send(`⚠️ Download error, track may have cut short: ${current.title || 'Untitled'}`)
+        .catch(() => {});
+      if (session.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        session.textChannel?.send('❌ Too many unplayable tracks, stopping.').catch(() => {});
+        stop(session.guildId);
+      }
+    }
   });
 
   session.ffmpeg = ffmpeg;
@@ -206,8 +256,6 @@ async function playNext(session) {
 
   const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.OggOpus });
   session.player.play(resource);
-
-  announceNowPlaying(session, current);
 }
 
 // Sent on every track transition: current track plus the next up to 5
@@ -552,15 +600,6 @@ export function bump(guildId, n) {
   if (target >= session.queue.length) return false;
   const [track] = session.queue.splice(target, 1);
   session.queue.splice(session.cursor, 0, track);
-  return true;
-}
-
-// Drop all upcoming (unplayed) tracks, leaving the currently playing track
-// and the session/connection untouched.
-export function clearQueue(guildId) {
-  const session = sessions.get(guildId);
-  if (!session) return false;
-  session.queue.length = session.cursor;
   return true;
 }
 
