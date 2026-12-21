@@ -31,3 +31,5 @@ prisma/dev.db-journal
 # Database backups
 *.sql
 backup_*.sql
+bot/cookies.txt
+bot/cookies.txt
