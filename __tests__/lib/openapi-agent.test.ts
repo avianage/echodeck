@@ -17,4 +17,19 @@ it('documents the agent routes with real schemas', () => {
   expect(paths['/api/agent/v1/queue'].get).toBeDefined();
   expect(paths['/api/agent/v1/now-playing'].get).toBeDefined();
   expect(paths['/api/agent/v1/resolve'].post).toBeDefined();
+  expect(paths['/api/agent/v1/playback'].post).toBeDefined();
+  expect(paths['/api/agent/v1/player/advance'].post).toBeDefined();
+
+  const remove = paths['/api/agent/v1/queue/{id}'].delete;
+  expect(remove.parameters).toMatchObject([{ name: 'id', in: 'path', required: true }]);
+  expect(remove.responses['204'].content).toBeUndefined();
+
+  const skip = paths['/api/agent/v1/skip'].post;
+  expect(skip.requestBody.required).toBe(false);
+  expect(Object.keys(skip.responses['409'].content['application/json'].schema.properties)).toEqual(
+    expect.arrayContaining(['message', 'version', 'current', 'next']),
+  );
+  expect(paths['/api/agent/v1/player-state'].get.parameters).toMatchObject([
+    { name: 'sinceVersion', in: 'query', required: false },
+  ]);
 });

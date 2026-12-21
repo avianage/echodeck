@@ -7,6 +7,9 @@
  *   npx tsx scripts/agent-key.ts list
  *   npx tsx scripts/agent-key.ts revoke <id|prefix>
  *
+ * Scopes: queue:read, queue:add, queue:remove, playback:control, player:state.
+ * A key's scopes are fixed; to change them, create a new key and revoke the old one.
+ *
  * Needs DATABASE_URL (from .env or the environment) and the ApiKey migration.
  * `create` prints the key once; only its hash is stored, so it can't be shown again.
  */

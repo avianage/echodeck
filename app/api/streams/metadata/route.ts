@@ -5,6 +5,7 @@ import { authOptions } from '@/app/lib/auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { broadcastToStream } from '@/app/lib/sseManager';
 import { logger } from '@/lib/logger';
 import { z } from 'zod';
@@ -68,6 +69,7 @@ export async function POST(req: NextRequest) {
           ...(isPublic !== undefined ? { isPublic } : {}),
         },
       });
+      if (title !== undefined) await notifyRoomChanged(stream.userId);
     } else if (creatorId) {
       // Lightweight session-settings update (e.g. slow mode) that doesn't
       // require re-sending the whole "set up your stream" form — used by

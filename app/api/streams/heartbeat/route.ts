@@ -6,6 +6,7 @@ import { Prisma } from '@prisma/client';
 import { authOptions } from '@/app/lib/auth';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
+import { notifyRoomChanged } from '@/app/lib/roomState';
 import { broadcastToStream } from '@/app/lib/sseManager';
 import { ACTIVE_VIEWER_WINDOW_MS } from '@/app/lib/presence';
 import { logger } from '@/lib/logger';
@@ -113,6 +114,12 @@ export async function POST(req: NextRequest) {
           isPaused: data.isPaused ?? false,
         },
       });
+
+      // Heartbeats arrive every couple of seconds, so only a real pause or
+      // resume counts as a state change.
+      if (currentStream && currentStream.isPaused !== (data.isPaused ?? false)) {
+        await notifyRoomChanged(data.creatorId);
+      }
 
       // Push state immediately to all connected SSE viewers
       broadcastToStream(data.creatorId, {

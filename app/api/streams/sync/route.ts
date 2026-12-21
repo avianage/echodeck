@@ -72,6 +72,7 @@ export async function POST(req: NextRequest) {
         currentTime: data.currentTime,
         isPaused: data.type === 'pause',
         updatedAt: new Date(),
+        stateVersion: { increment: 1 },
       },
       create: {
         userId: data.creatorId,

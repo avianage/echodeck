@@ -6,10 +6,16 @@ import {
 import { z } from 'zod';
 import {
   AgentAddResponseSchema,
+  AgentAdvanceSchema,
+  AgentConflictSchema,
   AgentNowPlayingResponseSchema,
+  AgentPlaybackSchema,
+  AgentPlayerStateSchema,
   AgentQuerySchema,
   AgentQueueResponseSchema,
   AgentResolveResponseSchema,
+  AgentSkipSchema,
+  AgentUnchangedSchema,
 } from '@/app/lib/agentSchemas';
 import type { ApiKeyScope } from '@/app/lib/apiKeyCrypto';
 
@@ -437,12 +443,16 @@ const routes: ApiRoute[] = [
 ];
 
 type AgentRoute = {
-  method: 'get' | 'post';
+  method: 'get' | 'post' | 'delete';
   path: string;
   scope: ApiKeyScope;
   summary: string;
-  takesQuery?: boolean;
-  success: { status: '200' | '201'; description: string; schema: z.ZodTypeAny };
+  params?: z.AnyZodObject;
+  query?: z.AnyZodObject;
+  body?: { schema: z.ZodTypeAny; optional?: boolean };
+  success: { status: '200' | '201' | '204'; description: string; schema?: z.ZodTypeAny };
+  /** Route-specific errors; a plain string uses the generic error body. */
+  errors?: Record<string, string | { description: string; schema: z.ZodTypeAny }>;
 };
 
 const agentRoutes: AgentRoute[] = [
@@ -458,8 +468,21 @@ const agentRoutes: AgentRoute[] = [
     path: '/api/agent/v1/queue',
     scope: 'queue:add',
     summary: "Resolve a track and add it to the key's own room",
-    takesQuery: true,
+    body: { schema: AgentQuerySchema },
     success: { status: '201', description: 'Track added', schema: AgentAddResponseSchema },
+    errors: {
+      '400': 'Invalid body, unsupported link, blocked video or full queue',
+      '404': 'No matching track',
+    },
+  },
+  {
+    method: 'delete',
+    path: '/api/agent/v1/queue/{id}',
+    scope: 'queue:remove',
+    summary: "Remove an unplayed track from the key's own room",
+    params: z.object({ id: z.string() }),
+    success: { status: '204', description: 'Track removed' },
+    errors: { '404': 'No such unplayed track in this room' },
   },
   {
     method: 'get',
@@ -477,18 +500,79 @@ const agentRoutes: AgentRoute[] = [
     path: '/api/agent/v1/resolve',
     scope: 'queue:read',
     summary: 'Resolve a query to track metadata without queueing it',
-    takesQuery: true,
+    body: { schema: AgentQuerySchema },
     success: { status: '200', description: 'Best match', schema: AgentResolveResponseSchema },
+    errors: { '400': 'Invalid body or unsupported link', '404': 'No matching track' },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/skip',
+    scope: 'playback:control',
+    summary: 'Advance to the next track, or to nothing when the queue is empty',
+    body: { schema: AgentSkipSchema, optional: true },
+    success: { status: '200', description: 'New state', schema: AgentPlayerStateSchema },
+    errors: {
+      '400': 'Invalid body',
+      '409': {
+        description: 'fromStreamId is no longer the current track; nothing changed',
+        schema: AgentConflictSchema,
+      },
+    },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/playback',
+    scope: 'playback:control',
+    summary: 'Pause or resume the current track',
+    body: { schema: AgentPlaybackSchema },
+    success: { status: '200', description: 'New state', schema: AgentPlayerStateSchema },
+    errors: {
+      '400': 'Invalid body',
+      '409': { description: 'Nothing is playing', schema: AgentConflictSchema },
+    },
+  },
+  {
+    method: 'get',
+    path: '/api/agent/v1/player-state',
+    scope: 'player:state',
+    summary: 'Poll the player state',
+    query: z.object({
+      sinceVersion: z
+        .number()
+        .int()
+        .optional()
+        .describe('Last version seen; returns { version, unchanged: true } if it still matches'),
+    }),
+    success: {
+      status: '200',
+      description: 'Full state, or a short reply when unchanged',
+      schema: z.union([AgentPlayerStateSchema, AgentUnchangedSchema]),
+    },
+    errors: { '400': 'Invalid sinceVersion' },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/player/advance',
+    scope: 'player:state',
+    summary: 'Report that a track finished; safe to repeat',
+    body: { schema: AgentAdvanceSchema },
+    success: {
+      status: '200',
+      description: 'State after advancing, or the unchanged state if already advanced',
+      schema: AgentPlayerStateSchema,
+    },
+    errors: { '400': 'Invalid body' },
   },
 ];
 
 function registerAgentRoutes(registry: OpenAPIRegistry) {
-  const error = (description: string) => ({
+  const json = (schema: z.ZodTypeAny) => ({ 'application/json': { schema } });
+  const error = (description: string, schema: z.ZodTypeAny = ErrorResponse) => ({
     description,
-    content: { 'application/json': { schema: ErrorResponse } },
+    content: json(schema),
   });
 
-  for (const route of agentRoutes) {
+  for (const { success, body, errors = {}, ...route } of agentRoutes) {
     registry.registerPath({
       method: route.method,
       path: route.path,
@@ -496,20 +580,22 @@ function registerAgentRoutes(registry: OpenAPIRegistry) {
       description: `Requires an API key with scope \`${route.scope}\`.`,
       tags: ['agent'],
       security: [{ agentApiKey: [] }],
-      request: route.takesQuery
-        ? { body: { required: true, content: { 'application/json': { schema: AgentQuerySchema } } } }
-        : undefined,
+      request: {
+        params: route.params,
+        query: route.query,
+        body: body && { required: !body.optional, content: json(body.schema) },
+      },
       responses: {
-        [route.success.status]: {
-          description: route.success.description,
-          content: { 'application/json': { schema: route.success.schema } },
+        [success.status]: {
+          description: success.description,
+          ...(success.schema ? { content: json(success.schema) } : {}),
         },
-        ...(route.takesQuery
-          ? {
-              '400': error('Invalid body or unsupported link; on add, also blocked video or full queue'),
-              '404': error('No matching track'),
-            }
-          : {}),
+        ...Object.fromEntries(
+          Object.entries(errors).map(([status, e]) => [
+            status,
+            typeof e === 'string' ? error(e) : error(e.description, e.schema),
+          ]),
+        ),
         '401': error('Missing, invalid or revoked API key, or banned owner'),
         '403': error('API key lacks the required scope, or its owner is not a creator'),
         '429': {
