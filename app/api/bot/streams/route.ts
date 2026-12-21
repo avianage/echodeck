@@ -31,14 +31,6 @@ export async function POST(req: NextRequest) {
   const authError = botSecretGuard(req);
   if (authError) return authError;
 
-  const botUser = await getBotUser();
-  if (!botUser) {
-    return NextResponse.json(
-      { message: 'BOT_SERVICE_USER_ID not configured or bot user not found. Run prisma/seed-bot-user.ts first.' },
-      { status: 500 },
-    );
-  }
-
   let body: { query?: string };
   try {
     body = await req.json();
@@ -51,56 +43,69 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ message: 'query is required' }, { status: 400 });
   }
 
-  const [resolved] = await resolveMixedTrackLines([query]);
-  if (!resolved) {
-    return NextResponse.json(
-      { message: 'Could not find a matching track. Try a more specific query or a direct URL.' },
-      { status: 404 },
+  try {
+    const botUser = await getBotUser();
+    if (!botUser) {
+      return NextResponse.json(
+        { message: 'BOT_SERVICE_USER_ID not configured or bot user not found. Run prisma/seed-bot-user.ts first.' },
+        { status: 500 },
+      );
+    }
+
+    const [resolved] = await resolveMixedTrackLines([query]);
+    if (!resolved) {
+      return NextResponse.json(
+        { message: 'Could not find a matching track. Try a more specific query or a direct URL.' },
+        { status: 404 },
+      );
+    }
+
+    const blocked = await prismaClient.blockedVideo.findUnique({
+      where: { videoId: resolved.extractedId },
+    });
+    if (blocked) {
+      return NextResponse.json(
+        { message: 'This video is blocked or has embed restrictions.' },
+        { status: 400 },
+      );
+    }
+
+    const queueLength = await prismaClient.stream.count({
+      where: { userId: botUser.id, played: false },
+    });
+    if (queueLength >= MAX_QUEUE_LENGTH) {
+      return NextResponse.json(
+        { message: `Queue is full (${MAX_QUEUE_LENGTH} songs max).` },
+        { status: 400 },
+      );
+    }
+
+    // extractedId is always a YouTube video ID (even for Spotify-sourced tracks).
+    const bigImg = `https://img.youtube.com/vi/${resolved.extractedId}/maxresdefault.jpg`;
+
+    const stream = await prismaClient.stream.create({
+      data: {
+        userId: botUser.id,
+        addedById: botUser.id,
+        url: resolved.url,
+        extractedId: resolved.extractedId,
+        type: resolved.type,
+        title: resolved.title,
+        smallImg: resolved.thumbnail,
+        bigImg,
+      },
+    });
+
+    // Pre-warm yt-dlp cache so the audio URL is ready when the bot starts playing.
+    resolveAudioUrl(resolved.extractedId).catch((err) =>
+      logger.warn({ err, extractedId: resolved.extractedId }, 'Bot stream pre-warm failed'),
     );
+
+    return NextResponse.json({ stream, botUsername: botUser.username }, { status: 201 });
+  } catch (err) {
+    logger.error({ err }, 'Bot stream creation failed');
+    return NextResponse.json({ message: 'Failed to create stream' }, { status: 500 });
   }
-
-  const blocked = await prismaClient.blockedVideo.findUnique({
-    where: { videoId: resolved.extractedId },
-  });
-  if (blocked) {
-    return NextResponse.json(
-      { message: 'This video is blocked or has embed restrictions.' },
-      { status: 400 },
-    );
-  }
-
-  const queueLength = await prismaClient.stream.count({
-    where: { userId: botUser.id, played: false },
-  });
-  if (queueLength >= MAX_QUEUE_LENGTH) {
-    return NextResponse.json(
-      { message: `Queue is full (${MAX_QUEUE_LENGTH} songs max).` },
-      { status: 400 },
-    );
-  }
-
-  // extractedId is always a YouTube video ID (even for Spotify-sourced tracks).
-  const bigImg = `https://img.youtube.com/vi/${resolved.extractedId}/maxresdefault.jpg`;
-
-  const stream = await prismaClient.stream.create({
-    data: {
-      userId: botUser.id,
-      addedById: botUser.id,
-      url: resolved.url,
-      extractedId: resolved.extractedId,
-      type: resolved.type,
-      title: resolved.title,
-      smallImg: resolved.thumbnail,
-      bigImg,
-    },
-  });
-
-  // Pre-warm yt-dlp cache so the audio URL is ready when the bot starts playing.
-  resolveAudioUrl(resolved.extractedId).catch((err) =>
-    logger.warn({ err, extractedId: resolved.extractedId }, 'Bot stream pre-warm failed'),
-  );
-
-  return NextResponse.json({ stream, botUsername: botUser.username }, { status: 201 });
 }
 
 // PATCH /api/bot/streams
