@@ -50,6 +50,7 @@ model User {
   jamInvitesAsCreator   JamInvite[]        @relation("JamInviteCreator")
   jamInvitesSent        JamInvite[]        @relation("JamInviteInviter")
   jamInvitesReceived    JamInvite[]        @relation("JamInviteInvitee")
+  apiKeys               ApiKey[]
 }
 
 model Account {
@@ -333,4 +334,20 @@ model MaintenanceMode {
 model BlockedVideo {
     videoId    String   @id
     createdAt  DateTime @default(now())
+}
+
+// Bearer keys for /api/agent/v1. A key acts only in its own user's room.
+model ApiKey {
+  id         String    @id @default(cuid())
+  name       String
+  prefix     String    @unique // 8 chars, not secret: used for lookup and display
+  keyHash    String // SHA-256 (hex) of the full key; the key itself is never stored
+  userId     String
+  scopes     String[]
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }

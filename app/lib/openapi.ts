@@ -4,6 +4,14 @@ import {
   OpenApiGeneratorV31,
 } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
+import {
+  AgentAddResponseSchema,
+  AgentNowPlayingResponseSchema,
+  AgentQuerySchema,
+  AgentQueueResponseSchema,
+  AgentResolveResponseSchema,
+} from '@/app/lib/agentSchemas';
+import type { ApiKeyScope } from '@/app/lib/apiKeyCrypto';
 
 extendZodWithOpenApi(z);
 
@@ -428,6 +436,97 @@ const routes: ApiRoute[] = [
   },
 ];
 
+type AgentRoute = {
+  method: 'get' | 'post';
+  path: string;
+  scope: ApiKeyScope;
+  summary: string;
+  takesQuery?: boolean;
+  success: { status: '200' | '201'; description: string; schema: z.ZodTypeAny };
+};
+
+const agentRoutes: AgentRoute[] = [
+  {
+    method: 'get',
+    path: '/api/agent/v1/queue',
+    scope: 'queue:read',
+    summary: "List unplayed tracks in the key's own room, in play order",
+    success: { status: '200', description: 'Queue', schema: AgentQueueResponseSchema },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/queue',
+    scope: 'queue:add',
+    summary: "Resolve a track and add it to the key's own room",
+    takesQuery: true,
+    success: { status: '201', description: 'Track added', schema: AgentAddResponseSchema },
+  },
+  {
+    method: 'get',
+    path: '/api/agent/v1/now-playing',
+    scope: 'queue:read',
+    summary: "Read the current track in the key's own room",
+    success: {
+      status: '200',
+      description: 'Current track, or null when nothing is playing',
+      schema: AgentNowPlayingResponseSchema,
+    },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/resolve',
+    scope: 'queue:read',
+    summary: 'Resolve a query to track metadata without queueing it',
+    takesQuery: true,
+    success: { status: '200', description: 'Best match', schema: AgentResolveResponseSchema },
+  },
+];
+
+function registerAgentRoutes(registry: OpenAPIRegistry) {
+  const error = (description: string) => ({
+    description,
+    content: { 'application/json': { schema: ErrorResponse } },
+  });
+
+  for (const route of agentRoutes) {
+    registry.registerPath({
+      method: route.method,
+      path: route.path,
+      summary: route.summary,
+      description: `Requires an API key with scope \`${route.scope}\`.`,
+      tags: ['agent'],
+      security: [{ agentApiKey: [] }],
+      request: route.takesQuery
+        ? { body: { required: true, content: { 'application/json': { schema: AgentQuerySchema } } } }
+        : undefined,
+      responses: {
+        [route.success.status]: {
+          description: route.success.description,
+          content: { 'application/json': { schema: route.success.schema } },
+        },
+        ...(route.takesQuery
+          ? {
+              '400': error('Invalid body or unsupported link; on add, also blocked video or full queue'),
+              '404': error('No matching track'),
+            }
+          : {}),
+        '401': error('Missing, invalid or revoked API key, or banned owner'),
+        '403': error('API key lacks the required scope, or its owner is not a creator'),
+        '429': {
+          ...error('Per-key rate limit exceeded'),
+          headers: {
+            'Retry-After': {
+              description: 'Seconds until the limit resets',
+              schema: { type: 'integer' as const },
+            },
+          },
+        },
+        '500': error('Internal error'),
+      },
+    });
+  }
+}
+
 function securityFor(auth: AuthMode): Record<string, string[]>[] {
   if (auth === 'public') return [];
   if (auth === 'session') return [{ sessionCookie: [] }];
@@ -461,6 +560,11 @@ export function createOpenApiDocument() {
     type: 'http',
     scheme: 'bearer',
     bearerFormat: 'JWT',
+  });
+  registry.registerComponent('securitySchemes', 'agentApiKey', {
+    type: 'http',
+    scheme: 'bearer',
+    description: 'Agent API key (ed_<prefix>_<secret>), created with scripts/agent-key.ts.',
   });
   registry.registerComponent('securitySchemes', 'sessionCookie', {
     type: 'apiKey',
@@ -546,6 +650,8 @@ export function createOpenApiDocument() {
       },
     });
   }
+
+  registerAgentRoutes(registry);
 
   const generator = new OpenApiGeneratorV31(registry.definitions);
   return generator.generateDocument({

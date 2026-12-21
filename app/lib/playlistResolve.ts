@@ -14,6 +14,11 @@ const YT_LINK_ANYWHERE =
 const SPOTIFY_TRACK_LINK_ANYWHERE =
   /(?:https?:\/\/)?(?:open\.)?spotify\.com\/track\/([a-zA-Z0-9]+)/;
 
+/** True if the text contains a single-track link that resolveMixedTrackLines can use directly. */
+export function containsTrackLink(text: string): boolean {
+  return YT_LINK_ANYWHERE.test(text) || SPOTIFY_TRACK_LINK_ANYWHERE.test(text);
+}
+
 // Cache YouTube-match lookups by search query so repeated imports of the same
 // tracks (popular songs show up across many playlists) don't re-hit the
 // external search API every time. TTL keeps stale/removed videos from lingering.

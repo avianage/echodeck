@@ -128,6 +128,20 @@
 | `RATE_LIMIT_SEARCH` | `30` | Max search requests per minute. |
 | `RATE_LIMIT_RESOLVE` | `10` | Max resolve requests per minute. |
 | `RATE_LIMIT_CREATE_STREAM` | `20` | Max queue additions per minute. |
+| `RATE_LIMIT_AGENT` | `60` | Max `/api/agent/v1` requests per API key per window. |
+| `RATE_LIMIT_AGENT_WINDOW_SECONDS` | `60` | Length of the agent rate-limit window in seconds. |
+
+### Agent API Keys
+
+`/api/agent/v1/*` takes `Authorization: Bearer ed_<prefix>_<secret>`. Each key acts only in its own user's room. Manage keys from a checkout with `DATABASE_URL` set, after the `ApiKey` migration is applied:
+
+```bash
+npx tsx scripts/agent-key.ts create --name "echo prod" --scopes queue:read,queue:add
+npx tsx scripts/agent-key.ts list
+npx tsx scripts/agent-key.ts revoke <id|prefix>
+```
+
+`create` makes the `echo_agent` service user if it is missing and prints the key once; only its hash is stored.
 
 ### Health Check
 

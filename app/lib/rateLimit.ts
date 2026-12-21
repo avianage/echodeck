@@ -6,7 +6,7 @@ const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
 // Cleanup interval: purge entries that have passed their resetAt time
 // Runs every 5 minutes to prevent unbounded memory growth
-setInterval(
+const cleanupTimer = setInterval(
   () => {
     const now = Date.now();
     for (const [key, entry] of rateLimitMap.entries()) {
@@ -17,6 +17,8 @@ setInterval(
   },
   5 * 60 * 1000,
 );
+// Don't keep a process (e.g. a test run) alive just for this cleanup.
+cleanupTimer.unref?.();
 
 export function isRateLimited(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
@@ -31,4 +33,11 @@ export function isRateLimited(key: string, maxRequests: number, windowMs: number
 
   entry.count++;
   return false;
+}
+
+/** Whole seconds until the current window for `key` resets (at least 1), for Retry-After. */
+export function getRetryAfterSeconds(key: string): number {
+  const entry = rateLimitMap.get(key);
+  if (!entry) return 1;
+  return Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000));
 }

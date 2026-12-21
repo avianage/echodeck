@@ -20,6 +20,10 @@ jest.mock('@/app/lib/auth', () => ({
 
 jest.mock('@/app/lib/db', () => ({
   prismaClient: {
+    // Runs the callback against the same mock client, like an interactive transaction.
+    $transaction: jest.fn((run: (tx: unknown) => unknown) =>
+      run(jest.requireMock('@/app/lib/db').prismaClient),
+    ),
     user: {
       findUnique: jest.fn(),
     },
