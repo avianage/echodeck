@@ -1,0 +1,37 @@
+# Example unit for an LXC without Docker. Install the code in /opt/echo-player
+# and the settings in /etc/echo-player/echo-player.env (owner root, mode 600).
+[Unit]
+Description=Echo Player: plays an EchoDeck room in Discord voice
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=echo-player
+Group=echo-player
+WorkingDirectory=/opt/echo-player
+EnvironmentFile=/etc/echo-player/echo-player.env
+ExecStart=/usr/bin/node /opt/echo-player/src/main.js
+Restart=always
+RestartSec=10
+
+# /var/lib/echo-player is the service's own writable folder. Keep the optional
+# cookies file there: yt-dlp rewrites it after each download.
+StateDirectory=echo-player
+Environment=HOME=/var/lib/echo-player
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# In an unprivileged LXC these may fail with status=226/NAMESPACE; remove them if so.
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,23 @@
+# Tests for player/ only. Needs no secrets and deploys nothing.
+name: Player tests
+on:
+  push:
+    paths: ["player/**", ".github/workflows/player-tests.yml"]
+  pull_request:
+    paths: ["player/**", ".github/workflows/player-tests.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: player
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm test

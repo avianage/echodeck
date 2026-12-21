@@ -1,0 +1,375 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { FAILURE_PAUSE_MS, MAX_BACKOFF_MS, Player } from '../src/player.js';
+import { httpError, setup } from './fakes.js';
+
+/** Waits until steps queued by other steps have run too. */
+async function settled(player) {
+  let chain;
+  do {
+    chain = player.chain;
+    await chain;
+  } while (chain !== player.chain);
+}
+
+function make(options) {
+  const env = setup(options);
+  const player = new Player(env);
+  return { ...env, player };
+}
+
+describe('start', () => {
+  it('joins and plays the current track', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    assert.deepEqual(voice.events, ['join', 'play a']);
+    assert.deepEqual(api.calls, [['getState', null]]);
+    assert.deepEqual(api.advances, []);
+  });
+
+  it('polls with sinceVersion and changes nothing while unchanged', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    await player.tick();
+    await player.tick();
+    assert.deepEqual(api.calls.slice(1), [
+      ['getState', 1],
+      ['getState', 1],
+    ]);
+    assert.deepEqual(voice.events, ['join', 'play a']);
+  });
+
+  it('waits for a listener before joining', async () => {
+    const { player, voice } = make({ room: { current: 'a' }, humans: 0 });
+    await player.tick();
+    assert.deepEqual(voice.events, []);
+    voice.humans = 1;
+    await player.voiceChanged();
+    assert.deepEqual(voice.events, ['join', 'play a']);
+  });
+
+  it('retries a failed join on the next poll', async () => {
+    const { player, voice, lines } = make({ room: { current: 'a' } });
+    voice.joinFailures = 1;
+    await player.tick();
+    assert.deepEqual(voice.events, []);
+    assert.match(lines.at(-1), /Couldn't join/);
+    await player.tick();
+    assert.deepEqual(voice.events, ['join', 'play a']);
+  });
+});
+
+describe('pause and resume', () => {
+  it('follows isPaused, without restarting the track', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    api.change((room) => (room.isPaused = true));
+    await player.tick();
+    api.change((room) => (room.isPaused = false));
+    await player.tick();
+    assert.deepEqual(voice.events, ['join', 'play a', 'pause', 'resume']);
+  });
+
+  it('starts a paused track paused', async () => {
+    const { player, voice } = make({ room: { current: 'a', isPaused: true } });
+    await player.tick();
+    assert.deepEqual(voice.events, ['join', 'play a', 'pause']);
+  });
+});
+
+describe('changes made elsewhere', () => {
+  it('switches track when the room is skipped, without reporting anything', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    api.change((room) => (room.current = room.queue.shift()));
+    await player.tick();
+    assert.deepEqual(voice.events, ['join', 'play a', 'stop a', 'play b']);
+    assert.deepEqual(api.advances, []);
+  });
+
+  it('stops when the room has nothing current', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    api.change((room) => (room.current = null));
+    await player.tick();
+    assert.deepEqual(voice.events, ['join', 'play a', 'stop a']);
+    assert.equal(voice.connected, true);
+    assert.deepEqual(api.advances, []);
+  });
+
+  it('ignores the end of a track it stopped', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    const old = voice.playing;
+    api.change((room) => (room.current = room.queue.shift()));
+    await player.tick();
+    await old.onEnd({});
+    assert.deepEqual(api.advances, []);
+    assert.equal(voice.playing.track.id, 'b');
+  });
+});
+
+describe('idle room', () => {
+  it('starts it only when someone is listening', async () => {
+    const { player, api, voice } = make({ room: { queue: ['a', 'b'] }, humans: 0 });
+    await player.tick();
+    await player.tick();
+    assert.deepEqual(api.advances, []);
+    assert.deepEqual(voice.events, []);
+
+    voice.humans = 1;
+    await player.voiceChanged();
+    assert.deepEqual(api.advances, [null]);
+    assert.deepEqual(voice.events, ['join', 'play a']);
+  });
+
+  it('does nothing with an empty queue', async () => {
+    const { player, api, voice } = make();
+    await player.tick();
+    assert.deepEqual(api.advances, []);
+    assert.deepEqual(voice.events, []);
+  });
+
+  it('tries once per state version when starting changes nothing', async () => {
+    const { player, api } = make({ room: { queue: ['a'] } });
+    api.advance = async (id) => {
+      api.calls.push(['advance', id]);
+      return api.state(); // every waiting song is blocked
+    };
+    await player.tick();
+    await player.tick();
+    await player.tick();
+    assert.deepEqual(api.advances, [null]);
+    api.change((room) => room.queue.push({ ...room.queue[0], id: 'b' }));
+    await player.tick();
+    assert.deepEqual(api.advances, [null, null]);
+  });
+});
+
+describe('track end', () => {
+  it('reports the finished track once and plays the next', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    await voice.start();
+    const ended = await voice.end();
+    await ended.onEnd({}); // a duplicate end event
+    await player.tick();
+    assert.deepEqual(api.advances, ['a']);
+    assert.deepEqual(voice.events, ['join', 'play a', 'play b']);
+  });
+
+  it('stops at the end of the queue', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    await voice.end();
+    await player.tick();
+    assert.deepEqual(api.advances, ['a']);
+    assert.equal(api.current, null);
+    assert.equal(voice.playing, null);
+  });
+
+  it('accepts that the room already moved on', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b', 'c'] } });
+    await player.tick();
+    api.change((room) => (room.current = room.queue.shift())); // skipped meanwhile
+    await voice.end();
+    assert.deepEqual(api.advances, ['a']);
+    assert.equal(api.current.id, 'b'); // not advanced twice
+    assert.equal(voice.playing.track.id, 'b');
+  });
+
+  it('refreshes the state after a 409', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    api.failures.push(httpError(409));
+    api.change((room) => (room.current = room.queue.shift()));
+    await voice.end();
+    assert.deepEqual(api.calls.slice(-2), [
+      ['advance', 'a'],
+      ['getState', null],
+    ]);
+    assert.equal(voice.playing.track.id, 'b');
+  });
+
+  it('retries a failed report without replaying the track or reporting it twice', async () => {
+    const { player, api, voice, clock } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    api.failures.push(httpError(502), httpError(503));
+    await voice.end();
+    assert.equal(voice.playing, null);
+
+    clock.t += 2500;
+    await player.tick(); // second failure
+    assert.equal(voice.playing, null);
+    clock.t += 2000;
+    await player.tick(); // still backing off: 5 s after two failures
+    assert.deepEqual(api.advances, ['a', 'a']);
+    clock.t += 3000;
+    await player.tick();
+    assert.deepEqual(api.advances, ['a', 'a', 'a']);
+    assert.equal(api.current.id, 'b');
+    assert.deepEqual(voice.events, ['join', 'play a', 'play b']);
+  });
+});
+
+describe('tracks that will not play', () => {
+  it('retries a track once, then skips it', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    await voice.end({ failed: true });
+    assert.deepEqual(voice.events, ['join', 'play a', 'play a']);
+    assert.deepEqual(api.advances, []);
+    await voice.end({ failed: true });
+    assert.deepEqual(api.advances, ['a']);
+    assert.equal(voice.playing.track.id, 'b');
+  });
+
+  it('does not restart a track that failed after it started', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    await voice.start();
+    await voice.end({ failed: true });
+    assert.deepEqual(api.advances, ['a']);
+  });
+
+  it('waits 30 s after 5 in a row, then carries on', async () => {
+    const queue = ['b', 'c', 'd', 'e', 'f', 'g'];
+    const { player, api, voice, clock, lines } = make({ room: { current: 'a', queue } });
+    await player.tick();
+    for (let i = 0; i < 5; i += 1) {
+      await voice.end({ failed: true }); // first try
+      await voice.end({ failed: true }); // second try
+    }
+    assert.deepEqual(api.advances, ['a', 'b', 'c', 'd', 'e']);
+    assert.equal(voice.playing, null);
+    assert.match(lines.at(-1), /5 tracks in a row/);
+
+    clock.t += FAILURE_PAUSE_MS - 1;
+    await player.tick();
+    assert.equal(voice.playing, null);
+    clock.t += 1;
+    await player.tick();
+    assert.equal(voice.playing.track.id, 'f');
+  });
+
+  it('counts only failures in a row', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: 'bcdefgh'.split('') } });
+    await player.tick();
+    for (let i = 0; i < 4; i += 1) {
+      await voice.end({ failed: true });
+      await voice.end({ failed: true });
+    }
+    await voice.start(); // e plays
+    await voice.end();
+    await voice.end({ failed: true });
+    await voice.end({ failed: true });
+    assert.deepEqual(api.advances, ['a', 'b', 'c', 'd', 'e', 'f']);
+    assert.equal(voice.playing.track.id, 'g');
+  });
+
+  it('treats a play() that throws as a failure', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    voice.play = () => {
+      throw new Error('bad id');
+    };
+    await player.tick();
+    await settled(player);
+    // Each track gets two tries; then the room is empty.
+    assert.deepEqual(api.advances, ['a', 'b']);
+    assert.equal(api.current, null);
+  });
+});
+
+describe('empty channel', () => {
+  it('leaves after the grace period and comes back for a listener', async () => {
+    const { player, api, voice, clock } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    voice.humans = 0;
+    await player.voiceChanged();
+    clock.t += 299_999;
+    await player.tick();
+    assert.equal(voice.connected, true);
+    assert.equal(voice.playing.track.id, 'a'); // keeps playing during the grace period
+
+    clock.t += 1;
+    await player.tick();
+    assert.deepEqual(voice.events.slice(-2), ['stop a', 'leave']);
+    await player.tick();
+    assert.equal(voice.connected, false);
+
+    voice.humans = 1;
+    await player.voiceChanged();
+    assert.deepEqual(voice.events.slice(-2), ['join', 'play a']);
+    assert.deepEqual(api.advances, []);
+  });
+
+  it('restarts the grace period when someone comes back', async () => {
+    const { player, voice, clock } = make({ room: { current: 'a' } });
+    await player.tick();
+    voice.humans = 0;
+    await player.voiceChanged();
+    clock.t += 200_000;
+    voice.humans = 1;
+    await player.voiceChanged();
+    voice.humans = 0;
+    await player.voiceChanged();
+    clock.t += 200_000;
+    await player.tick();
+    assert.equal(voice.connected, true);
+  });
+});
+
+describe('API errors', () => {
+  it('backs off exponentially up to a minute', async () => {
+    const { player, api, clock } = make({ room: { current: 'a' } });
+    api.failures = Array.from({ length: 8 }, () => httpError(500));
+    const waits = [];
+    for (let i = 0; i < 8; i += 1) {
+      const before = api.calls.length;
+      let waited = 0;
+      while (api.calls.length === before) {
+        clock.t += 500;
+        waited += 500;
+        await player.tick();
+      }
+      waits.push(waited);
+    }
+    assert.deepEqual(waits, [500, 2500, 5000, 10000, 20000, 40000, MAX_BACKOFF_MS, MAX_BACKOFF_MS]);
+  });
+
+  it("honours a 429's Retry-After", async () => {
+    const { player, api, clock } = make({ room: { current: 'a' } });
+    api.failures.push(httpError(429, 20_000));
+    await player.tick();
+    clock.t += 19_999;
+    await player.tick();
+    assert.equal(api.calls.length, 1);
+    clock.t += 1;
+    await player.tick();
+    assert.equal(api.calls.length, 2);
+  });
+
+  it('keeps going after an unexpected error in a step', async () => {
+    const { player, voice, lines } = make({ room: { current: 'a' } });
+    voice.humanCount = async () => {
+      throw new Error('boom');
+    };
+    await player.tick();
+    assert.match(lines.at(-1), /Player step failed: Error: boom/);
+    voice.humanCount = async () => 1;
+    await player.tick();
+    assert.equal(voice.playing.track.id, 'a');
+  });
+});
+
+describe('shutdown', () => {
+  it('stops and leaves without reporting the track', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    await player.shutdown();
+    await player.tick();
+    assert.deepEqual(voice.events, ['join', 'play a', 'stop a', 'leave']);
+    assert.deepEqual(api.advances, []);
+    assert.equal(api.calls.length, 1);
+  });
+});

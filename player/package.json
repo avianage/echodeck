@@ -1,0 +1,19 @@
+{
+  "name": "echo-player",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plays an EchoDeck agent room's queue in one Discord voice channel",
+  "type": "module",
+  "main": "src/main.js",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "discord.js": "^14.28.1"
+  }
+}
