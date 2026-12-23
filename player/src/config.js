@@ -32,6 +32,27 @@ function baseUrl(raw) {
   return value;
 }
 
+function optionalId(env, name) {
+  const value = (env[name] ?? '').trim();
+  if (value && !SNOWFLAKE.test(value)) throw new ConfigError(`${name} must be a Discord id`);
+  return value || null;
+}
+
+/** A comma list of Discord ids, or null when unset. */
+function idList(env, name) {
+  const raw = (env[name] ?? '').trim();
+  if (!raw) return null;
+  const ids = raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  // A list that names nobody is a mistake, and must not turn into "everybody".
+  if (!ids.length || !ids.every((id) => SNOWFLAKE.test(id))) {
+    throw new ConfigError(`${name} must be Discord ids separated by commas`);
+  }
+  return ids;
+}
+
 /**
  * Splits YTDLP_EXTRA_ARGS on whitespace into argv items: "--" options, each
  * followed by at most one value. A bare "--", a short option or a stray word is
@@ -75,6 +96,10 @@ export function loadConfig(env) {
   if (!KEY.test(playerKey)) {
     throw new ConfigError('ECHODECK_PLAYER_KEY is not a complete EchoDeck key (ed_...)');
   }
+  const controlKey = (env.ECHODECK_CONTROL_KEY ?? '').trim() || null;
+  if (controlKey && !KEY.test(controlKey)) {
+    throw new ConfigError('ECHODECK_CONTROL_KEY is not a complete EchoDeck key (ed_...)');
+  }
 
   let cookiesFile = (env.YTDLP_COOKIES_FILE ?? '').trim() || null;
   if (cookiesFile) {
@@ -94,6 +119,10 @@ export function loadConfig(env) {
     voiceChannelId: env.DISCORD_VOICE_CHANNEL_ID.trim(),
     baseUrl: baseUrl(env.ECHODECK_BASE_URL),
     playerKey,
+    controlKey, // null: no slash commands
+    commandChannelId: optionalId(env, 'DISCORD_COMMAND_CHANNEL_ID'),
+    allowedUserIds: idList(env, 'DISCORD_ALLOWED_USER_IDS'),
+    commandRateLimit: integer(env, 'COMMAND_RATE_LIMIT', 5, 1, 100),
     // 2000 ms minimum keeps polling (plus advances) inside the API's 60 a minute per key.
     pollIntervalMs: integer(env, 'POLL_INTERVAL_MS', 2500, 2000, 60000),
     emptyGraceSeconds: integer(env, 'EMPTY_GRACE_SECONDS', 300, 0, 86400),
@@ -105,4 +134,4 @@ export function loadConfig(env) {
 }
 
 /** Secret values, for the logger to remove. */
-export const secretsOf = (config) => [config.discordToken, config.playerKey];
+export const secretsOf = (config) => [config.discordToken, config.playerKey, config.controlKey];

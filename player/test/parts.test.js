@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { createApi } from '../src/api.js';
 import { FFMPEG_ARGS, spawnPipeline, ytdlpArgs } from '../src/audio.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, secretsOf } from '../src/config.js';
 import { createLogger, redact } from '../src/log.js';
 import { label } from '../src/player.js';
 import { countHumans, createVoice } from '../src/voice.js';
@@ -30,6 +30,10 @@ describe('config', () => {
         voiceChannelId: ENV.DISCORD_VOICE_CHANNEL_ID,
         baseUrl: 'https://echodeck.avianage.in',
         playerKey: undefined,
+        controlKey: null,
+        commandChannelId: null,
+        allowedUserIds: null,
+        commandRateLimit: 5,
         pollIntervalMs: 2500,
         emptyGraceSeconds: 300,
         ytdlpPath: 'yt-dlp',
@@ -51,6 +55,10 @@ describe('config', () => {
     DISCORD_GUILD_ID: ['abc', '12'],
     DISCORD_VOICE_CHANNEL_ID: ['https://discord.com/channels/1/2'],
     ECHODECK_PLAYER_KEY: [KEY.slice(0, -1), 'ed_short'],
+    ECHODECK_CONTROL_KEY: ['ed_short', `${KEY}x`],
+    DISCORD_COMMAND_CHANNEL_ID: ['#music', '12'],
+    DISCORD_ALLOWED_USER_IDS: ['alice', ',', '123456789012345678 223456789012345678'],
+    COMMAND_RATE_LIMIT: ['0', '101', 'many'],
     ECHODECK_BASE_URL: [
       'http://echodeck.test',
       'https://echodeck.test/api',
@@ -84,6 +92,22 @@ describe('config', () => {
       });
     }
   }
+
+  it('reads the command settings, and hides the control key from the log', () => {
+    const controlKey = `ed_89abcdef_${'C'.repeat(43)}`;
+    const config = loadConfig({
+      ...ENV,
+      ECHODECK_CONTROL_KEY: controlKey,
+      DISCORD_COMMAND_CHANNEL_ID: '323456789012345678',
+      DISCORD_ALLOWED_USER_IDS: '423456789012345678, 523456789012345678,',
+      COMMAND_RATE_LIMIT: '3',
+    });
+    assert.equal(config.controlKey, controlKey);
+    assert.equal(config.commandChannelId, '323456789012345678');
+    assert.deepEqual(config.allowedUserIds, ['423456789012345678', '523456789012345678']);
+    assert.equal(config.commandRateLimit, 3);
+    assert.ok(secretsOf(config).includes(controlKey));
+  });
 
   it('accepts the limits and a cookies file elsewhere', () => {
     const elsewhere = path.resolve('..', '..', 'secrets', 'cookies.txt');
