@@ -7,14 +7,19 @@ import { z } from 'zod';
 import {
   AgentAddResponseSchema,
   AgentAdvanceSchema,
+  AgentClearResponseSchema,
   AgentConflictSchema,
   AgentNowPlayingResponseSchema,
   AgentPlaybackSchema,
   AgentPlayerStateSchema,
+  AgentPlaylistResponseSchema,
+  AgentPlaylistSchema,
   AgentQuerySchema,
   AgentQueueResponseSchema,
   AgentResolveResponseSchema,
   AgentSkipSchema,
+  AgentStopResponseSchema,
+  AgentStopSchema,
   AgentUnchangedSchema,
 } from '@/app/lib/agentSchemas';
 import type { ApiKeyScope } from '@/app/lib/apiKeyCrypto';
@@ -477,6 +482,34 @@ const agentRoutes: AgentRoute[] = [
   },
   {
     method: 'delete',
+    path: '/api/agent/v1/queue',
+    scope: 'queue:remove',
+    summary: "Remove every unplayed track from the key's own room, except the current one",
+    success: {
+      status: '200',
+      description: 'Number of tracks removed; 0 if the queue was already empty',
+      schema: AgentClearResponseSchema,
+    },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/queue/playlist',
+    scope: 'queue:add',
+    summary: "Add a YouTube or Spotify playlist to the key's own room, as much as fits",
+    body: { schema: AgentPlaylistSchema },
+    success: {
+      status: '201',
+      description: 'What was added and skipped; added can be 0',
+      schema: AgentPlaylistResponseSchema,
+    },
+    errors: {
+      '400': 'Invalid body, unsupported link or full queue',
+      '404': 'Playlist private, empty or unavailable',
+      '503': 'Loading the playlist took too long; nothing was added',
+    },
+  },
+  {
+    method: 'delete',
     path: '/api/agent/v1/queue/{id}',
     scope: 'queue:remove',
     summary: "Remove an unplayed track from the key's own room",
@@ -518,6 +551,15 @@ const agentRoutes: AgentRoute[] = [
         schema: AgentConflictSchema,
       },
     },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/stop',
+    scope: 'playback:control',
+    summary: 'End the current track and empty the queue; safe to repeat',
+    body: { schema: AgentStopSchema, optional: true },
+    success: { status: '200', description: 'New state', schema: AgentStopResponseSchema },
+    errors: { '400': 'Invalid body' },
   },
   {
     method: 'post',

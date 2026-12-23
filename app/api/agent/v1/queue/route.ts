@@ -5,7 +5,7 @@ import { requireApiKey } from '@/app/lib/apiKey';
 import type { AgentQueueItem } from '@/app/lib/agentSchemas';
 import { writeAgentAudit } from '@/app/lib/agentAudit';
 import { AGENT_TRACK_SELECT, resolveQueryFromBody, toAgentTrack } from '@/app/lib/agentTracks';
-import { bumpStateVersion, lockRoom } from '@/app/lib/roomState';
+import { bumpStateVersion, clearQueue, lockRoom } from '@/app/lib/roomState';
 import { logger } from '@/lib/logger';
 
 const MAX_QUEUE_LENGTH = parseInt(process.env.MAX_QUEUE_LENGTH || '200', 10);
@@ -104,5 +104,20 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     logger.error({ err }, 'Agent queue add failed');
     return NextResponse.json({ message: 'Failed to add track' }, { status: 500 });
+  }
+}
+
+// DELETE /api/agent/v1/queue — remove every unplayed track from the key's own
+// room. The current track plays on. Safe to repeat.
+export async function DELETE(req: NextRequest) {
+  try {
+    const auth = await requireApiKey(req, 'queue:remove');
+    if (auth instanceof NextResponse) return auth;
+    const { userId, keyId } = auth;
+
+    return NextResponse.json({ removed: await clearQueue({ userId, keyId }) });
+  } catch (err) {
+    logger.error({ err }, 'Agent queue clear failed');
+    return NextResponse.json({ message: 'Failed to clear queue' }, { status: 500 });
   }
 }

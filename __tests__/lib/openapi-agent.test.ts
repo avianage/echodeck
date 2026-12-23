@@ -20,6 +20,17 @@ it('documents the agent routes with real schemas', () => {
   expect(paths['/api/agent/v1/playback'].post).toBeDefined();
   expect(paths['/api/agent/v1/player/advance'].post).toBeDefined();
 
+  const playlist = paths['/api/agent/v1/queue/playlist'].post;
+  expect(playlist.requestBody.content['application/json'].schema).toMatchObject({
+    required: ['url'],
+    additionalProperties: false,
+  });
+  expect(
+    Object.keys(playlist.responses['201'].content['application/json'].schema.properties),
+  ).toEqual(['added', 'skipped', 'totalFound', 'queueLength', 'titles']);
+  expect(paths['/api/agent/v1/queue'].delete.responses['200']).toBeDefined();
+  expect(paths['/api/agent/v1/stop'].post.requestBody.required).toBe(false);
+
   const remove = paths['/api/agent/v1/queue/{id}'].delete;
   expect(remove.parameters).toMatchObject([{ name: 'id', in: 'path', required: true }]);
   expect(remove.responses['204'].content).toBeUndefined();

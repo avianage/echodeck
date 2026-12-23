@@ -193,7 +193,12 @@ export async function resolveMixedTrackLines(lines: string[]): Promise<ResolvedM
   return resolved.filter((v): v is NonNullable<typeof v> => v !== null);
 }
 
-async function getAllSpotifyPlaylistTracks(playlistId: string, sessionAccessToken?: string) {
+/** `maxTracks` stops fetching pages once that many are loaded; `total` is always the full count. */
+async function getAllSpotifyPlaylistTracks(
+  playlistId: string,
+  sessionAccessToken?: string,
+  { maxTracks = Infinity }: { maxTracks?: number } = {},
+) {
   const _allTracks: SpotifyTrack[] = [];
   const _title = 'Spotify Playlist';
 
@@ -217,7 +222,7 @@ async function getAllSpotifyPlaylistTracks(playlistId: string, sessionAccessToke
     let offset = tracks.length;
     const limit = 100;
 
-    while (fetchedTracks.length < total) {
+    while (fetchedTracks.length < Math.min(total, maxTracks)) {
       const page = (await api.getPlaylistTracks(playlistId, { limit, offset })) as {
         body?: { items?: Array<{ track?: SpotifyTrack } | null> | null; total?: number } | null;
       } | null;
@@ -226,7 +231,7 @@ async function getAllSpotifyPlaylistTracks(playlistId: string, sessionAccessToke
       if (pageItems.length < limit) break;
       offset += limit;
     }
-    return { title: playlistTitle, tracks: fetchedTracks };
+    return { title: playlistTitle, tracks: fetchedTracks, total };
   };
 
   // 1. Try User Access Token if available
@@ -277,6 +282,7 @@ async function getAllSpotifyPlaylistTracks(playlistId: string, sessionAccessToke
   return {
     title: null,
     tracks: [],
+    total: 0,
     error:
       "Could not load this Spotify playlist — Spotify has restricted full playlist access for this app pending approval. Try again once that's resolved.",
   };
