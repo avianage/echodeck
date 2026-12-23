@@ -4,6 +4,7 @@ import { createAnnouncer } from './announce.js';
 import { createApi, createControlApi } from './api.js';
 import { createCommandHandler, registerCommands } from './commands.js';
 import { ConfigError, loadConfig, secretsOf } from './config.js';
+import { createQueueExpiry } from './expiry.js';
 import { createLogger, describe } from './log.js';
 import { Player } from './player.js';
 import { checkPrograms } from './programs.js';
@@ -72,6 +73,7 @@ client.once(Events.ClientReady, async () => {
     const { baseUrl, controlKey } = config;
     const control = controlKey ? createControlApi({ baseUrl, controlKey }) : null;
     const status = () => getStatus({ player, voice, channelName: channel.name, startedAt });
+    const expireQueue = createQueueExpiry({ player, voice, control, config, log });
     if (control) {
       const voiceChannelOf = (userId) => guild.voiceStates.cache.get(userId)?.channelId;
       const handle = createCommandHandler({ control, player, voiceChannelOf, status, config, log });
@@ -83,6 +85,7 @@ client.once(Events.ClientReady, async () => {
     log.info(`Logged in as ${client.user.tag}; following ${config.baseUrl}`);
     while (!player.stopped) {
       await player.tick();
+      await expireQueue();
       await sleep(config.pollIntervalMs);
     }
   } catch (err) {

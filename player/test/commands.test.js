@@ -158,6 +158,7 @@ function setup({
 } = {}) {
   const requests = [];
   const adopted = [];
+  const commandsNoticed = [];
   const activity = []; // how many requests had been sent at each sign of activity
   const deferredAfter = []; // how many requests had been sent when each reply was deferred
   const lines = [];
@@ -180,6 +181,7 @@ function setup({
     player: {
       current,
       activity: async () => activity.push(requests.length),
+      onActivity: () => commandsNoticed.push(clock.t),
       adopt: async (s, options) => adopted.push(options ? [s, options] : s),
     },
     voiceChannelOf: () => (inVoice ? VOICE : undefined),
@@ -215,7 +217,7 @@ function setup({
     const { deferred, content, visibleTo } = interaction;
     return { deferred, content, ephemeral: visibleTo === 'user' };
   }
-  return { activity, deferredAfter, run, handle, requests, adopted, lines, clock };
+  return { activity, commandsNoticed, deferredAfter, run, handle, requests, adopted, lines, clock };
 }
 
 /** Options that make each command valid. */
@@ -530,6 +532,14 @@ describe('commands', () => {
     await run('playlist', OPTIONS.playlist);
     await run('play', OPTIONS.play);
     assert.deepEqual(activity, [1, 2]);
+  });
+
+  it('count as activity for the queue expiry, unless refused', async () => {
+    const { run, commandsNoticed } = setup({ inVoice: false });
+    await run('status');
+    assert.equal(commandsNoticed.length, 1);
+    await run('stop');
+    assert.equal(commandsNoticed.length, 1);
   });
 
   it('cleans titles before showing them', async () => {

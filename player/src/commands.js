@@ -205,6 +205,7 @@ export function createCommandHandler({
     const isPublic = Boolean(wanted.isPublic);
     await acknowledge(interaction, 'deferReply', isPublic ? {} : { flags: MessageFlags.Ephemeral });
     interaction.ephemeral = !isPublic; // discord.js doesn't set it if the answer was lost
+    player.onActivity();
     const args = { ...wanted.args?.(interaction.options), userId: interaction.user.id };
     const { outcome, text } = await runAction({ actions, name, args, log });
     if (outcome !== 'ok') await answerPrivately(interaction, text, log);

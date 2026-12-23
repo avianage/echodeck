@@ -19,6 +19,8 @@ RestartSec=10
 # cookies file there: yt-dlp rewrites it after each download.
 StateDirectory=echo-player
 Environment=HOME=/var/lib/echo-player
+# /opt is read-only here, so the player's own small state file goes there too.
+Environment=STATE_DIR=/var/lib/echo-player
 
 NoNewPrivileges=yes
 ProtectSystem=strict

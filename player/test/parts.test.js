@@ -40,6 +40,8 @@ describe('config', () => {
         pollIntervalMs: 2500,
         emptyGraceSeconds: 300,
         idleLeaveSeconds: 300,
+        queueExpireHours: 72,
+        stateDir: path.resolve(import.meta.dirname, '..', 'state'),
         announceChannelId: null,
         ytdlpPath: 'yt-dlp',
         ffmpegPath: 'ffmpeg',
@@ -73,6 +75,7 @@ describe('config', () => {
       'x',
     ],
     POLL_INTERVAL_MS: ['1999', '0', 'fast', '2500.5', '60001'],
+    QUEUE_EXPIRE_HOURS: ['-1', '1.5', '3d', '8761'],
     IDLE_LEAVE_SECONDS: ['0', '59', '5m', '86401'],
     DISCORD_ANNOUNCE_CHANNEL_ID: ['#music', '12'],
     EMPTY_GRACE_SECONDS: ['-1', '5m'],
@@ -125,6 +128,14 @@ describe('config', () => {
     assert.equal(config.telegramToken, token);
     assert.equal(config.telegramUserId, 4242);
     assert.ok(secretsOf(config).includes(token));
+  });
+
+  it('finds STATE_DIR from the player folder, whatever the working folder', () => {
+    const elsewhere = path.resolve('..', '..', 'echo-state');
+    assert.equal(loadConfig({ ...ENV, STATE_DIR: elsewhere }).stateDir, elsewhere);
+    const player = path.resolve(import.meta.dirname, '..');
+    assert.equal(loadConfig({ ...ENV, STATE_DIR: 'x' }).stateDir, path.join(player, 'x'));
+    assert.equal(loadConfig({ ...ENV, QUEUE_EXPIRE_HOURS: '0' }).queueExpireHours, 0);
   });
 
   it('accepts the limits and a cookies file elsewhere', () => {
