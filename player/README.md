@@ -37,7 +37,8 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 | `/stop` | Stops the music, empties the queue and leaves the voice channel | required |
 
 - They are registered at startup, only in `DISCORD_GUILD_ID`, and **replace every command this bot already has there**.
-- `/queue`, `/nowplaying`, refusals and errors are shown only to the person who asked. Everyone in the text channel sees what the other commands did.
+- Replies are shown only to the person who used the command. The log has a line for each command: its name, the user's id, the outcome and how long it took.
+- Run only one copy of the bot. With two, each command is answered by whichever is first, and the other logs `another process answered it first`.
 - `/playlist` can take up to 20 seconds. It says how many songs were skipped and why: blocked, already queued, not found, queue full, or over EchoDeck's limit for one playlist.
 - `/playlist`, `/clear` and `/stop` need an EchoDeck version with `POST /queue/playlist`, `DELETE /queue` and `POST /stop`.
 - `/remove` uses the list you last saw with `/queue` for 5 minutes, so it can't remove a different song because the queue moved. After that it uses the current queue.

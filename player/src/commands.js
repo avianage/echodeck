@@ -1,7 +1,7 @@
 // Discord slash commands. They change the room through EchoDeck with their own
 // key (ECHODECK_CONTROL_KEY); the player then follows the room as usual.
 
-import { MessageFlags, SlashCommandBuilder } from 'discord.js';
+import { MessageFlags, RESTEvents, SlashCommandBuilder } from 'discord.js';
 import { ApiError } from './api.js';
 import { describe } from './log.js';
 import { cleanTitle } from './player.js';
@@ -11,6 +11,7 @@ export const LISTING_TTL_MS = 5 * 60000;
 const QUEUE_SHOWN = 10;
 const TITLES_SHOWN = 3;
 const NO_MENTIONS = { parse: [] };
+const ALREADY_ACKNOWLEDGED = 40060;
 
 const command = (name, description) =>
   new SlashCommandBuilder().setName(name).setDescription(description);
@@ -120,6 +121,47 @@ export function friendlyError(name, err) {
   return "EchoDeck isn't responding. Try again in a moment.";
 }
 
+/** Links in an error keep their address but lose their query string. */
+const withoutQueries = (text) => text.replace(/\?\S*/g, '');
+
+/**
+ * Sends the one acknowledgement an interaction may have ('deferReply' or 'reply').
+ *
+ * discord.js sends it again by itself after a 5xx, a timeout or a lost
+ * connection. If Discord had accepted the first one after all, the second fails
+ * with 40060 and discord.js never marks the interaction as acknowledged, though
+ * the user already sees "thinking...". So in that case, mark it and carry on.
+ *
+ * A 40060 without a second attempt means another process answered this
+ * interaction. Then this throws: running the command here too would do it twice.
+ */
+async function acknowledge(interaction, method, options) {
+  const { rest } = interaction.client;
+  let sentAgain = false;
+  const onResponse = ({ path, retries }) => {
+    if (retries > 0 && path.startsWith(`/interactions/${interaction.id}/`)) sentAgain = true;
+  };
+  rest.on(RESTEvents.Response, onResponse);
+  try {
+    await interaction[method](options);
+  } catch (err) {
+    if (err.code !== ALREADY_ACKNOWLEDGED) throw err;
+    if (!sentAgain) {
+      throw new Error('another process answered it first. Is the bot running twice?');
+    }
+    interaction[method === 'reply' ? 'replied' : 'deferred'] = true;
+  } finally {
+    rest.off(RESTEvents.Response, onResponse);
+  }
+}
+
+/** Shows the user a message, whether or not the interaction is acknowledged yet. */
+async function answer(interaction, content) {
+  const message = { content, allowedMentions: NO_MENTIONS };
+  if (interaction.deferred || interaction.replied) await interaction.editReply(message);
+  else await acknowledge(interaction, 'reply', { ...message, flags: MessageFlags.Ephemeral });
+}
+
 /** Allows `limit` commands per user in any RATE_WINDOW_MS. */
 function createRateLimit({ limit, now }) {
   const used = new Map(); // user id -> times
@@ -171,7 +213,6 @@ export function createCommandHandler({
       },
     },
     queue: {
-      onlyForUser: true,
       async run(interaction) {
         const queue = await control.queue();
         for (const [id, { at }] of listings) if (now() - at >= LISTING_TTL_MS) listings.delete(id);
@@ -184,7 +225,6 @@ export function createCommandHandler({
       },
     },
     nowplaying: {
-      onlyForUser: true,
       async run() {
         const track = await control.nowPlaying();
         if (!track) return 'Nothing is playing.';
@@ -266,48 +306,44 @@ export function createCommandHandler({
     return null;
   }
 
+  /** Runs a command and answers it. Returns the outcome for the log. */
   async function run(interaction) {
     const name = interaction.commandName;
     const wanted = Object.hasOwn(commands, name) ? commands[name] : null;
-    const ephemeral = (content) => ({
-      content,
-      allowedMentions: NO_MENTIONS,
-      flags: MessageFlags.Ephemeral,
-    });
 
     const refused = refusal(interaction, wanted);
     if (refused) {
-      await interaction.reply(ephemeral(refused));
-      return;
+      await answer(interaction, refused);
+      return 'refused';
     }
 
-    await interaction.deferReply(wanted.onlyForUser ? { flags: MessageFlags.Ephemeral } : {});
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     let content;
+    let outcome = 'ok';
     try {
       content = await wanted.run(interaction);
     } catch (err) {
-      if (!(err instanceof Refusal)) log.warn(`/${name} failed: ${describe(err)}`);
-      const message = friendlyError(name, err);
-      if (wanted.onlyForUser) {
-        await interaction.editReply({ content: message, allowedMentions: NO_MENTIONS });
-        return;
-      }
-      // A public "thinking" reply can't turn ephemeral, so replace it.
-      await interaction.deleteReply().catch(() => {});
-      await interaction.followUp(ephemeral(message));
-      return;
+      // Logged before answering, so a failed answer can't hide it.
+      outcome = err instanceof Refusal ? 'refused' : 'failed';
+      if (outcome === 'failed') log.warn(`/${name} failed: ${withoutQueries(describe(err))}`);
+      content = friendlyError(name, err);
     }
-    if (!wanted.onlyForUser) log.info(`/${name} by user ${interaction.user.id}`);
-    await interaction.editReply({ content, allowedMentions: NO_MENTIONS });
+    await answer(interaction, content);
+    return outcome;
   }
 
   return async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
+    const startedAt = now();
+    let outcome = 'unanswered';
     try {
-      await run(interaction);
+      outcome = await run(interaction);
     } catch (err) {
-      log.warn(`Couldn't answer a command: ${describe(err)}`);
+      log.warn(`Couldn't answer /${interaction.commandName}: ${describe(err)}`);
     }
+    // The options are left out: they hold what people searched for and links.
+    const took = `${now() - startedAt} ms`;
+    log.info(`/${interaction.commandName} by user ${interaction.user.id}: ${outcome}, ${took}`);
   };
 }
 
