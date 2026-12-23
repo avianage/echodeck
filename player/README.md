@@ -30,6 +30,7 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 | `/playlist url` | Adds the songs of a YouTube or Spotify playlist, as many as fit | required |
 | `/queue` | Shows the first 10 songs and the total | |
 | `/nowplaying` | Shows the current song | |
+| `/status` | Shows what is playing or paused, the queue length, whether the bot is in the voice channel and with how many people, and its uptime | |
 | `/skip` | Skips the current song | required |
 | `/pause`, `/resume` | Pauses or resumes | required |
 | `/remove position` | Removes the song with that number in `/queue` | required |
@@ -37,7 +38,8 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 | `/stop` | Stops the music, empties the queue and leaves the voice channel | required |
 
 - They are registered at startup, only in `DISCORD_GUILD_ID`, and **replace every command this bot already has there**.
-- Replies are shown only to the person who used the command. The log has a line for each command: its name, the user's id, the outcome and how long it took.
+- When `/play`, `/playlist`, `/skip`, `/pause`, `/resume`, `/clear` or `/stop` works, everyone in the text channel sees the result and the name of who did it. Nobody is pinged. The other commands, refusals and errors are shown only to the person who used the command.
+- The log has a line for each command: its name, the user's id, the outcome and how long it took.
 - Run only one copy of the bot. With two, each command is answered by whichever is first, and the other logs `another process answered it first`.
 - `/playlist` can take up to 20 seconds. It says how many songs were skipped and why: blocked, already queued, not found, queue full, or over EchoDeck's limit for one playlist.
 - `/playlist`, `/clear` and `/stop` need an EchoDeck version with `POST /queue/playlist`, `DELETE /queue` and `POST /stop`.
