@@ -2,14 +2,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import { MessageFlags } from 'discord.js';
+import { LISTING_TTL_MS, RATE_WINDOW_MS } from '../src/actions.js';
 import { createControlApi } from '../src/api.js';
-import {
-  COMMAND_DEFINITIONS,
-  LISTING_TTL_MS,
-  RATE_WINDOW_MS,
-  createCommandHandler,
-  registerCommands,
-} from '../src/commands.js';
+import { COMMAND_DEFINITIONS, createCommandHandler, registerCommands } from '../src/commands.js';
 import { createLogger } from '../src/log.js';
 
 const KEY = `ed_89abcdef_${'C'.repeat(43)}`;

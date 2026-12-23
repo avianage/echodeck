@@ -1,58 +1,58 @@
-// Discord slash commands. They change the room through EchoDeck with their own
-// key (ECHODECK_CONTROL_KEY); the player then follows the room as usual.
+// Discord slash commands: who may use them, and how they are answered. What they
+// do is in actions.js.
 
 import { MessageFlags, RESTEvents, SlashCommandBuilder } from 'discord.js';
-import { ApiError } from './api.js';
+import {
+  DESCRIPTIONS,
+  MAX_QUERY_LENGTH,
+  TOO_FAST,
+  createActions,
+  createRateLimit,
+  runAction,
+} from './actions.js';
 import { describe } from './log.js';
 import { cleanTitle } from './player.js';
 
-export const RATE_WINDOW_MS = 10000;
-export const LISTING_TTL_MS = 5 * 60000;
-const QUEUE_SHOWN = 10;
-const TITLES_SHOWN = 3;
 const NO_MENTIONS = { parse: [] };
 const ALREADY_ACKNOWLEDGED = 40060;
 const UNKNOWN_MESSAGE = 10008;
 
-const command = (name, description) =>
-  new SlashCommandBuilder().setName(name).setDescription(description);
+const command = (name) =>
+  new SlashCommandBuilder().setName(name).setDescription(DESCRIPTIONS[name]);
 
 export const COMMAND_DEFINITIONS = [
-  command('play', 'Add a song to the queue').addStringOption((option) =>
+  command('play').addStringOption((option) =>
     option
       .setName('query')
       .setDescription('YouTube or Spotify track link, or words to search for')
       .setRequired(true)
       .setMinLength(1)
-      .setMaxLength(500),
+      .setMaxLength(MAX_QUERY_LENGTH),
   ),
-  command('playlist', 'Add a playlist to the queue').addStringOption((option) =>
+  command('playlist').addStringOption((option) =>
     option
       .setName('url')
       .setDescription('YouTube or Spotify playlist link')
       .setRequired(true)
       .setMinLength(1)
-      .setMaxLength(500),
+      .setMaxLength(MAX_QUERY_LENGTH),
   ),
-  command('queue', 'Show the next songs'),
-  command('nowplaying', 'Show the current song'),
-  command('status', 'Show what the player is doing'),
-  command('skip', 'Skip the current song'),
-  command('pause', 'Pause the music'),
-  command('resume', 'Resume the music'),
-  command('remove', 'Remove a song from the queue').addIntegerOption((option) =>
+  command('queue'),
+  command('nowplaying'),
+  command('status'),
+  command('skip'),
+  command('pause'),
+  command('resume'),
+  command('remove').addIntegerOption((option) =>
     option
       .setName('position')
       .setDescription('Its number in /queue')
       .setRequired(true)
       .setMinValue(1),
   ),
-  command('clear', 'Remove every waiting song; the current one keeps playing'),
-  command('stop', 'Stop the music, empty the queue and leave the voice channel'),
+  command('clear'),
+  command('stop'),
 ].map((builder) => builder.toJSON());
-
-/** Something to tell the user that isn't a fault. */
-class Refusal extends Error {}
 
 /** A title as inline code, where Discord ignores mentions, links and formatting. */
 const show = (track) => `\`${cleanTitle(track.title).replaceAll('`', "'") || 'Untitled'}\``;
@@ -66,107 +66,6 @@ function displayName({ member, user }) {
   const name = member?.displayName ?? member?.nick ?? user.globalName ?? user.username;
   return plain(name) || 'Someone';
 }
-
-const songs = (count) => `${count} ${count === 1 ? 'song' : 'songs'}`;
-
-/** What /playlist did: how many songs were added, which first, and why others weren't. */
-function playlistSummary({ added, skipped, totalFound, titles }) {
-  const { blocked, duplicate, unresolved, queueFull } = skipped;
-  // EchoDeck only looks at a playlist's first songs; the others are in neither count.
-  const overLimit = totalFound - added - blocked - duplicate - unresolved - queueFull;
-  const reasons = [
-    [blocked, 'blocked'],
-    [duplicate, 'already queued'],
-    [unresolved, 'not found'],
-    [queueFull, "didn't fit in the queue"],
-    [overLimit, 'over the limit for one playlist'],
-  ].filter(([count]) => count > 0);
-
-  const lines = [added > 0 ? `Added ${songs(added)} from the playlist.` : 'No songs were added.'];
-  if (reasons.length) {
-    const total = reasons.reduce((sum, [count]) => sum + count, 0);
-    const list = reasons.map(([count, reason]) => `${count} ${reason}`).join(', ');
-    lines.push(`Skipped ${total}: ${list}.`);
-  }
-  if (added > 0 && titles.length) {
-    const first = titles.slice(0, TITLES_SHOWN).map((title) => show({ title }));
-    const more = added - first.length;
-    lines.push(`${first.join(', ')}${more > 0 ? ` and ${more} more` : ''}`);
-  }
-  return lines.join('\n');
-}
-
-/** Like "2d 3h 4m"; seconds only in the first minute. */
-function duration(seconds) {
-  if (seconds < 60) return `${seconds}s`;
-  const parts = [
-    [Math.floor(seconds / 86400), 'd'],
-    [Math.floor(seconds / 3600) % 24, 'h'],
-    [Math.floor(seconds / 60) % 60, 'm'],
-  ];
-  return parts
-    .filter(([value]) => value > 0)
-    .map(([value, unit]) => `${value}${unit}`)
-    .join(' ');
-}
-
-/** The result of getStatus() as text. */
-function statusText({ room, voice, uptimeSeconds }) {
-  const lines = [];
-  if (!room) {
-    lines.push("EchoDeck hasn't answered yet, so I don't know what's playing.");
-  } else {
-    if (!room.upToDate) lines.push("EchoDeck isn't answering. This is what I last saw:");
-    if (room.title === null) lines.push('Nothing is playing.');
-    else lines.push(`${room.isPaused ? 'Paused' : 'Now playing'}: ${show(room)}`);
-    lines.push(`Queue: ${songs(room.queueLength)}`);
-  }
-  const people = `${voice.humans} ${voice.humans === 1 ? 'person' : 'people'}`;
-  const where = `${voice.connected ? 'in' : 'not in'} ${plain(voice.channelName)}`;
-  lines.push(`Voice channel: I'm ${where}, with ${people} there`);
-  lines.push(`Uptime: ${duration(uptimeSeconds)}`);
-  return lines.join('\n');
-}
-
-/** What to tell the user about a failed request. */
-export function friendlyError(name, err) {
-  if (err instanceof Refusal) return err.message;
-  if (!(err instanceof ApiError)) return 'Something went wrong. Try again in a moment.';
-  const { status, detail } = err;
-  if (status === 429) {
-    const seconds = Math.ceil((err.retryAfterMs ?? 0) / 1000);
-    return `Too many requests. Try again ${seconds > 0 ? `in ${seconds}s` : 'in a moment'}.`;
-  }
-  if (status === 401 || status === 403) {
-    return "I'm not allowed to do that. The bot's owner needs to check its EchoDeck key.";
-  }
-  if (name === 'play') {
-    if (status === 400 && /queue is full/i.test(detail)) return 'Queue is full.';
-    if (status === 400 && /blocked/i.test(detail)) return 'That song is blocked.';
-    if (status === 400 && /unsupported link/i.test(detail)) {
-      return 'I can only add a YouTube video, a Spotify track or search words.';
-    }
-    if (status === 400) return "I couldn't use that. Try a link or other search words.";
-    if (status === 404) return "I couldn't find that song.";
-  }
-  if (name === 'playlist') {
-    if (status === 400 && /queue is full/i.test(detail)) return 'Queue is full.';
-    if (status === 400) return "That isn't a YouTube or Spotify playlist link.";
-    if (status === 404) return "I couldn't load that playlist. It may be private or empty.";
-    if (status === 503) return 'Loading that playlist took too long. Try again later.';
-  }
-  // The songs may have been added even though no answer arrived.
-  if ((name === 'play' || name === 'playlist') && status === null) {
-    return "EchoDeck didn't answer. Check /queue before trying again.";
-  }
-  if (name === 'skip' && status === 409) return 'That song is already over.';
-  if ((name === 'pause' || name === 'resume') && status === 409) return 'Nothing is playing.';
-  if (name === 'remove' && status === 404) return 'That song is no longer in the queue.';
-  return "EchoDeck isn't responding. Try again in a moment.";
-}
-
-/** Links in an error keep their address but lose their query string. */
-const withoutQueries = (text) => text.replace(/\?\S*/g, '');
 
 /**
  * Sends the one acknowledgement an interaction may have ('deferReply' or 'reply').
@@ -229,19 +128,6 @@ async function answerPrivately(interaction, content, log) {
   await interaction.followUp(message);
 }
 
-/** Allows `limit` commands per user in any RATE_WINDOW_MS. */
-function createRateLimit({ limit, now }) {
-  const used = new Map(); // user id -> times
-  return (userId) => {
-    const since = now() - RATE_WINDOW_MS;
-    for (const [id, times] of used) if (times.at(-1) <= since) used.delete(id);
-    const times = (used.get(userId) ?? []).filter((time) => time > since);
-    if (times.length >= limit) return false;
-    used.set(userId, [...times, now()]);
-    return true;
-  };
-}
-
 /**
  * Returns the interaction listener. It never throws.
  * @param {object} deps
@@ -260,115 +146,31 @@ export function createCommandHandler({
   now = Date.now,
 }) {
   const withinLimit = createRateLimit({ limit: config.commandRateLimit, now });
-  const listings = new Map(); // user id -> { at, queue }: what /queue last showed them
-
-  async function setPlayback(action) {
-    void player.adopt(await control.playback(action));
-  }
+  const actions = createActions({
+    control,
+    player,
+    status,
+    format: { song: show, text: plain },
+    now,
+  });
 
   // isPublic: everyone sees that it worked, and who did it. All else is private.
+  const change = { needsVoice: true, isPublic: true };
   const commands = {
-    play: {
-      needsVoice: true,
-      isPublic: true,
-      async run(interaction) {
-        const track = await control.add(interaction.options.getString('query', true));
-        void player.activity();
-        return `Added ${show(track)} to the queue.`;
-      },
-    },
-    playlist: {
-      needsVoice: true,
-      isPublic: true,
-      async run(interaction) {
-        const url = interaction.options.getString('url', true);
-        const result = await control.addPlaylist(url);
-        if (result.added > 0) void player.activity();
-        return playlistSummary(result);
-      },
-    },
-    queue: {
-      async run(interaction) {
-        const queue = await control.queue();
-        for (const [id, { at }] of listings) if (now() - at >= LISTING_TTL_MS) listings.delete(id);
-        listings.set(interaction.user.id, { at: now(), queue });
-        if (queue.length === 0) return 'The queue is empty.';
-        const lines = queue.slice(0, QUEUE_SHOWN).map((track, i) => `${i + 1}. ${show(track)}`);
-        const total = `${songs(queue.length)} in the queue`;
-        const shown = queue.length > QUEUE_SHOWN ? `, first ${QUEUE_SHOWN} shown` : '';
-        return `${total}${shown}:\n${lines.join('\n')}`;
-      },
-    },
-    nowplaying: {
-      async run() {
-        const track = await control.nowPlaying();
-        if (!track) return 'Nothing is playing.';
-        return `${track.isPaused ? 'Paused' : 'Now playing'}: ${show(track)}`;
-      },
-    },
-    status: {
-      run: async () => statusText(await status()),
-    },
-    skip: {
-      needsVoice: true,
-      isPublic: true,
-      async run() {
-        const current = player.current;
-        if (!current) throw new Refusal('Nothing is playing.');
-        // With the id, two people skipping at once skip one song, not two.
-        void player.adopt(await control.skip(current.id));
-        return `Skipped ${show(current)}.`;
-      },
-    },
-    pause: {
-      needsVoice: true,
-      isPublic: true,
-      async run() {
-        await setPlayback('pause');
-        return 'Paused.';
-      },
-    },
-    resume: {
-      needsVoice: true,
-      isPublic: true,
-      async run() {
-        await setPlayback('resume');
-        return 'Resumed.';
-      },
-    },
+    play: { ...change, args: (options) => ({ query: options.getString('query', true) }) },
+    playlist: { ...change, args: (options) => ({ url: options.getString('url', true) }) },
+    queue: {},
+    nowplaying: {},
+    status: {},
+    skip: change,
+    pause: change,
+    resume: change,
     remove: {
       needsVoice: true,
-      async run(interaction) {
-        const position = interaction.options.getInteger('position', true);
-        // Use the list this person saw, so a queue that has moved since can't
-        // make them remove a different song.
-        const seen = listings.get(interaction.user.id);
-        const fresh = seen && now() - seen.at < LISTING_TTL_MS;
-        const queue = fresh ? seen.queue : await control.queue();
-        const track = queue[position - 1];
-        if (!track) throw new Refusal(`There is no song at position ${position}. Check /queue.`);
-        await control.remove(track.id);
-        return `Removed ${show(track)}.`;
-      },
+      args: (options) => ({ position: options.getInteger('position', true) }),
     },
-    clear: {
-      needsVoice: true,
-      isPublic: true,
-      async run() {
-        const removed = await control.clear();
-        if (removed === 0) return 'The queue is already empty.';
-        const rest = player.current ? ' The current song keeps playing.' : '';
-        return `Removed ${songs(removed)} from the queue.${rest}`;
-      },
-    },
-    stop: {
-      needsVoice: true,
-      isPublic: true,
-      async run() {
-        void player.adopt(await control.stop(), { leaveIfIdle: true });
-        return 'Stopped the music and emptied the queue.';
-      },
-    },
+    clear: change,
+    stop: change,
   };
 
   /** Why this person can't run this command here, or null. */
@@ -381,7 +183,7 @@ export function createCommandHandler({
     if (config.commandChannelId && interaction.channelId !== config.commandChannelId) {
       return `Use music commands in <#${config.commandChannelId}>.`;
     }
-    if (!withinLimit(userId)) return "You're sending commands too fast. Wait a few seconds.";
+    if (!withinLimit(userId)) return TOO_FAST;
     if (!wanted) return "I don't know that command.";
     if (wanted.needsVoice && voiceChannelOf(userId) !== config.voiceChannelId) {
       return `Join <#${config.voiceChannelId}> first.`;
@@ -403,18 +205,11 @@ export function createCommandHandler({
     const isPublic = Boolean(wanted.isPublic);
     await acknowledge(interaction, 'deferReply', isPublic ? {} : { flags: MessageFlags.Ephemeral });
     interaction.ephemeral = !isPublic; // discord.js doesn't set it if the answer was lost
-    let content;
-    try {
-      content = await wanted.run(interaction);
-    } catch (err) {
-      // Logged before answering, so a failed answer can't hide it.
-      const outcome = err instanceof Refusal ? 'refused' : 'failed';
-      if (outcome === 'failed') log.warn(`/${name} failed: ${withoutQueries(describe(err))}`);
-      await answerPrivately(interaction, friendlyError(name, err), log);
-      return outcome;
-    }
-    await answer(interaction, isPublic ? `${displayName(interaction)}: ${content}` : content);
-    return 'ok';
+    const args = { ...wanted.args?.(interaction.options), userId: interaction.user.id };
+    const { outcome, text } = await runAction({ actions, name, args, log });
+    if (outcome !== 'ok') await answerPrivately(interaction, text, log);
+    else await answer(interaction, isPublic ? `${displayName(interaction)}: ${text}` : text);
+    return outcome;
   }
 
   return async (interaction) => {
