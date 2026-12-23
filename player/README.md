@@ -27,14 +27,19 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 | Command | What it does | In the voice channel? |
 | --- | --- | --- |
 | `/play query` | Adds a YouTube video, a Spotify track or the best search match | required |
+| `/playlist url` | Adds the songs of a YouTube or Spotify playlist, as many as fit | required |
 | `/queue` | Shows the first 10 songs and the total | |
 | `/nowplaying` | Shows the current song | |
 | `/skip` | Skips the current song | required |
 | `/pause`, `/resume` | Pauses or resumes | required |
 | `/remove position` | Removes the song with that number in `/queue` | required |
+| `/clear` | Removes every waiting song; the current one keeps playing | required |
+| `/stop` | Stops the music, empties the queue and leaves the voice channel | required |
 
 - They are registered at startup, only in `DISCORD_GUILD_ID`, and **replace every command this bot already has there**.
-- Everyone in the text channel sees what `/play`, `/skip`, `/pause`, `/resume` and `/remove` did. `/queue`, `/nowplaying`, refusals and errors are shown only to the person who asked.
+- `/queue`, `/nowplaying`, refusals and errors are shown only to the person who asked. Everyone in the text channel sees what the other commands did.
+- `/playlist` can take up to 20 seconds. It says how many songs were skipped and why: blocked, already queued, not found, queue full, or over EchoDeck's limit for one playlist.
+- `/playlist`, `/clear` and `/stop` need an EchoDeck version with `POST /queue/playlist`, `DELETE /queue` and `POST /stop`.
 - `/remove` uses the list you last saw with `/queue` for 5 minutes, so it can't remove a different song because the queue moved. After that it uses the current queue.
 - Everyone in the server can use them unless you set `DISCORD_ALLOWED_USER_IDS` or `DISCORD_COMMAND_CHANNEL_ID`.
 

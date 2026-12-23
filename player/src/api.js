@@ -4,7 +4,7 @@
 import { redact } from './log.js';
 
 const TIMEOUT_MS = 10000;
-const ADD_TIMEOUT_MS = 30000; // EchoDeck looks the song up before it answers
+const ADD_TIMEOUT_MS = 30000; // EchoDeck looks songs up before it answers; a playlist takes up to 20 s
 
 export class ApiError extends Error {
   constructor(message, { status = null, retryAfterMs = null, detail = '' } = {}) {
@@ -104,6 +104,16 @@ export function createApi({ baseUrl, playerKey, fetchImpl = fetch }) {
   };
 }
 
+function isPlaylistResult(body) {
+  const { blocked, duplicate, unresolved, queueFull } = body?.skipped ?? {};
+  const counts = [body?.added, body?.totalFound, blocked, duplicate, unresolved, queueFull];
+  return (
+    counts.every(Number.isInteger) &&
+    Array.isArray(body.titles) &&
+    body.titles.every((title) => typeof title === 'string')
+  );
+}
+
 const isTrack = (track) => typeof track?.id === 'string' && typeof track.title === 'string';
 
 /** What the slash commands need. After a 429 it sends nothing until Retry-After has passed. */
@@ -141,6 +151,20 @@ export function createControlApi({ baseUrl, controlKey, fetchImpl = fetch, now =
       return stream;
     },
 
+    /** Adds a playlist. Returns { added, skipped, totalFound, titles }. */
+    async addPlaylist(url) {
+      const result = await post('/queue/playlist', { url }, { timeoutMs: ADD_TIMEOUT_MS });
+      if (!isPlaylistResult(result)) throw new ApiError('EchoDeck sent an unexpected result');
+      return result;
+    },
+
+    /** Removes every waiting track, not the current one. Returns how many. */
+    async clear() {
+      const { removed } = await request('/queue', { method: 'DELETE' });
+      if (!Number.isInteger(removed)) throw new ApiError('EchoDeck sent an unexpected result');
+      return removed;
+    },
+
     async remove(id) {
       await request(`/queue/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
@@ -156,6 +180,9 @@ export function createControlApi({ baseUrl, controlKey, fetchImpl = fetch, now =
 
     /** Skips fromStreamId if it is still current (409 if not). Returns the new player state. */
     skip: async (fromStreamId) => checked(await post('/skip', { fromStreamId })),
+
+    /** Ends the current track and empties the queue. Returns the new player state. */
+    stop: async () => checked(await post('/stop', {})),
 
     /** action is "pause" or "resume". Returns the new player state. */
     playback: async (action) => checked(await post('/playback', { action })),

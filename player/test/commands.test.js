@@ -16,8 +16,9 @@ const GUILD = '123456789012345678';
 const VOICE = '223456789012345678';
 const TEXT = '323456789012345678';
 const USER = '423456789012345678';
-const NAMES = ['play', 'queue', 'nowplaying', 'skip', 'pause', 'resume', 'remove'];
-const NEED_VOICE = ['play', 'skip', 'pause', 'resume', 'remove'];
+const LOOKUPS = ['queue', 'nowplaying'];
+const NEED_VOICE = ['play', 'playlist', 'skip', 'pause', 'resume', 'remove', 'clear', 'stop'];
+const NAMES = [...LOOKUPS, ...NEED_VOICE];
 
 const song = (id, title = `Title ${id}`) => ({ id, title });
 const state = { version: 2, current: null, isPaused: false, queueLength: 0, next: [] };
@@ -28,6 +29,7 @@ const json = (status, body, headers = {}) =>
 function setup({ responses = [], current = song('cur'), inVoice = true, config = {} } = {}) {
   const requests = [];
   const adopted = [];
+  const deferredAfter = []; // how many requests had been sent when each reply was deferred
   const lines = [];
   const clock = { t: 1_000_000 };
   const now = () => clock.t;
@@ -45,7 +47,10 @@ function setup({ responses = [], current = song('cur'), inVoice = true, config =
   };
   const handle = createCommandHandler({
     control: createControlApi({ baseUrl: 'https://e.test', controlKey: KEY, fetchImpl, now }),
-    player: { current, adopt: async (s) => adopted.push(s) },
+    player: {
+      current,
+      adopt: async (s, options) => adopted.push(options ? [s, options] : s),
+    },
     voiceChannelOf: () => (inVoice ? VOICE : undefined),
     config: {
       guildId: GUILD,
@@ -76,22 +81,30 @@ function setup({ responses = [], current = song('cur'), inVoice = true, config =
       guildId,
       channelId,
       user: { id: user },
-      options: { getString: () => opts.query, getInteger: () => opts.position },
+      options: { getString: (name) => opts[name], getInteger: (name) => opts[name] },
       reply: async (options) => show(options, isEphemeral(options)),
       deferReply: async (options) => {
+        seen.requestsBefore = requests.length;
         Object.assign(seen, { deferred: true, ephemeral: isEphemeral(options) });
       },
       editReply: async (options) => show(options, seen.ephemeral),
       deleteReply: async () => Object.assign(seen, { ephemeral: null }),
       followUp: async (options) => show(options, isEphemeral(options)),
     });
-    return seen;
+    const { requestsBefore, ...result } = seen;
+    if (requestsBefore !== undefined) deferredAfter.push(requestsBefore);
+    return result;
   }
-  return { run, handle, requests, adopted, lines, clock };
+  return { deferredAfter, run, handle, requests, adopted, lines, clock };
 }
 
 /** Options that make each command valid. */
-const OPTIONS = { play: { query: 'a song' }, remove: { position: 1 } };
+const PLAYLIST = 'https://www.youtube.com/playlist?list=PL1';
+const OPTIONS = {
+  play: { query: 'a song' },
+  playlist: { url: PLAYLIST },
+  remove: { position: 1 },
+};
 
 describe('who may use commands', () => {
   async function refused(setupOptions, runOptions, message, names = NAMES) {
@@ -288,6 +301,99 @@ describe('commands', () => {
     assert.equal(requests.length, 1);
   });
 
+  describe('/playlist', () => {
+    const NONE = { blocked: 0, duplicate: 0, unresolved: 0, queueFull: 0 };
+    const answer = (added, skipped = {}, rest = {}) =>
+      json(201, {
+        added,
+        skipped: { ...NONE, ...skipped },
+        totalFound: added + Object.values(skipped).reduce((a, b) => a + b, 0),
+        queueLength: added,
+        titles: Array.from({ length: Math.min(added, 5) }, (_, i) => `T${i + 1}`),
+        ...rest,
+      });
+    const reply = async (response) =>
+      (await setup({ responses: [response] }).run('playlist', OPTIONS.playlist)).content;
+
+    it('sends the link after deferring, and allows it 30 s', async (t) => {
+      const timeouts = t.mock.method(AbortSignal, 'timeout').mock;
+      const { run, requests, deferredAfter } = setup({
+        responses: [answer(1), json(200, { removed: 0 }), json(200, state)],
+      });
+      const seen = await run('playlist', { url: PLAYLIST });
+      assert.equal(seen.deferred, true);
+      assert.equal(seen.ephemeral, false);
+      assert.deepEqual(deferredAfter, [0]);
+      assert.equal(requests[0].call, 'POST /queue/playlist');
+      assert.deepEqual(requests[0].body, { url: PLAYLIST });
+
+      await run('clear');
+      await run('stop');
+      assert.deepEqual(
+        timeouts.calls.map((call) => call.arguments[0]),
+        [30_000, 10_000, 10_000],
+      );
+    });
+
+    it('shows the first 3 titles', async () => {
+      assert.equal(
+        await reply(answer(5)),
+        'Added 5 songs from the playlist.\n`T1`, `T2`, `T3` and 2 more',
+      );
+      assert.equal(await reply(answer(1)), 'Added 1 song from the playlist.\n`T1`');
+    });
+
+    it('says why songs were skipped', async () => {
+      const skipped = { blocked: 1, duplicate: 2, unresolved: 3, queueFull: 4 };
+      assert.equal(
+        await reply(answer(2, skipped, { totalFound: 42 })),
+        "Added 2 songs from the playlist.\nSkipped 40: 1 blocked, 2 already queued, 3 not found, 4 didn't fit in the queue, 30 over the limit for one playlist.\n`T1`, `T2`",
+      );
+      assert.equal(
+        await reply(answer(0, { duplicate: 2 })),
+        'No songs were added.\nSkipped 2: 2 already queued.',
+      );
+    });
+
+    it('cleans the titles and stays within a Discord message', async () => {
+      const titles = ['a`b\n@everyone', ...Array.from({ length: 4 }, () => 'x'.repeat(500))];
+      const content = await reply(answer(5, {}, { titles }));
+      assert.match(content, /`a'b @everyone`, `x{80}`, `x{80}` and 2 more$/);
+      assert.ok(content.length < 2000);
+    });
+  });
+
+  it('/clear says how many songs went and that the current one stays', async () => {
+    const { run, requests, adopted } = setup({ responses: [json(200, { removed: 4 })] });
+    assert.deepEqual(await run('clear'), {
+      deferred: true,
+      content: 'Removed 4 songs from the queue. The current song keeps playing.',
+      ephemeral: false,
+    });
+    assert.equal(requests[0].call, 'DELETE /queue');
+    assert.deepEqual(adopted, []); // playback isn't touched
+  });
+
+  it('/clear with nothing playing, or nothing waiting', async () => {
+    const responses = [json(200, { removed: 1 }), json(200, { removed: 0 })];
+    const { run } = setup({ responses, current: null });
+    assert.equal((await run('clear')).content, 'Removed 1 song from the queue.');
+    assert.equal((await run('clear')).content, 'The queue is already empty.');
+  });
+
+  it('/stop hands the new state to the player, to act on at once and leave', async () => {
+    const stopped = { ...state, removed: 3 };
+    const { run, requests, adopted } = setup({ responses: [json(200, stopped)] });
+    assert.deepEqual(await run('stop'), {
+      deferred: true,
+      content: 'Stopped the music and emptied the queue.',
+      ephemeral: false,
+    });
+    assert.equal(requests[0].call, 'POST /stop');
+    assert.deepEqual(requests[0].body, {});
+    assert.deepEqual(adopted, [[stopped, { leaveIfIdle: true }]]);
+  });
+
   it('cleans titles before showing them', async () => {
     const title = `\`@everyone\`\n[x](https://evil.test)\u202e${'🎵'.repeat(100)}`;
     const { run } = setup({ responses: [json(201, { stream: song('n', title) })] });
@@ -327,6 +433,18 @@ describe('error replies', () => {
     ['play', json(400, { message: 'Unsupported link. Use a' }), /only add a YouTube video/],
     ['play', json(404, { message: 'Could not find a matching track.' }), /couldn't find/],
     ['play', timeout, /Check \/queue before trying again/],
+    ['playlist', json(400, { message: 'Queue is full (200 songs max).' }), 'Queue is full.'],
+    ['playlist', json(400, { message: 'Unsupported link. Use an' }), /isn't a .* playlist link/],
+    ['playlist', json(404, { message: 'Could not load' }), /couldn't load that playlist/],
+    ['playlist', json(503, { message: 'took too long' }), /Try again later/],
+    ['playlist', timeout, /Check \/queue before trying again/],
+    ['playlist', json(403, { message: 'Creator access required.' }), /check its EchoDeck key/],
+    ['playlist', json(500, {}), /isn't responding/],
+    ['playlist', json(201, { added: 1 }), /Check \/queue before trying again/],
+    ['clear', json(500, {}), /isn't responding/],
+    ['clear', json(200, {}), /isn't responding/],
+    ['stop', json(500, {}), /isn't responding/],
+    ['stop', timeout, /isn't responding/],
     ['skip', json(409, { message: 'That track is no longer playing' }), /already over/],
     ['pause', json(409, { message: 'Nothing is playing' }), 'Nothing is playing.'],
     ['resume', json(409, { message: 'Nothing is playing' }), 'Nothing is playing.'],
@@ -399,10 +517,7 @@ describe('registration', () => {
     const { log, lines } = logger();
     await registerCommands({ guild, config: { controlKey: KEY }, log });
     assert.deepEqual(sets, [COMMAND_DEFINITIONS]);
-    assert.deepEqual(
-      sets[0].map(({ name }) => name),
-      NAMES,
-    );
+    assert.deepEqual(sets[0].map(({ name }) => name).sort(), NAMES.toSorted());
     const { options } = COMMAND_DEFINITIONS.find(({ name }) => name === 'remove');
     assert.equal(options[0].min_value, 1);
     assert.equal(options[0].required, true);

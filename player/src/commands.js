@@ -9,6 +9,7 @@ import { cleanTitle } from './player.js';
 export const RATE_WINDOW_MS = 10000;
 export const LISTING_TTL_MS = 5 * 60000;
 const QUEUE_SHOWN = 10;
+const TITLES_SHOWN = 3;
 const NO_MENTIONS = { parse: [] };
 
 const command = (name, description) =>
@@ -19,6 +20,14 @@ export const COMMAND_DEFINITIONS = [
     option
       .setName('query')
       .setDescription('YouTube or Spotify track link, or words to search for')
+      .setRequired(true)
+      .setMinLength(1)
+      .setMaxLength(500),
+  ),
+  command('playlist', 'Add a playlist to the queue').addStringOption((option) =>
+    option
+      .setName('url')
+      .setDescription('YouTube or Spotify playlist link')
       .setRequired(true)
       .setMinLength(1)
       .setMaxLength(500),
@@ -35,6 +44,8 @@ export const COMMAND_DEFINITIONS = [
       .setRequired(true)
       .setMinValue(1),
   ),
+  command('clear', 'Remove every waiting song; the current one keeps playing'),
+  command('stop', 'Stop the music, empty the queue and leave the voice channel'),
 ].map((builder) => builder.toJSON());
 
 /** Something to tell the user that isn't a fault. */
@@ -42,6 +53,35 @@ class Refusal extends Error {}
 
 /** A title as inline code, where Discord ignores mentions, links and formatting. */
 const show = (track) => `\`${cleanTitle(track.title).replaceAll('`', "'") || 'Untitled'}\``;
+
+const songs = (count) => `${count} ${count === 1 ? 'song' : 'songs'}`;
+
+/** What /playlist did: how many songs were added, which first, and why others weren't. */
+function playlistSummary({ added, skipped, totalFound, titles }) {
+  const { blocked, duplicate, unresolved, queueFull } = skipped;
+  // EchoDeck only looks at a playlist's first songs; the others are in neither count.
+  const overLimit = totalFound - added - blocked - duplicate - unresolved - queueFull;
+  const reasons = [
+    [blocked, 'blocked'],
+    [duplicate, 'already queued'],
+    [unresolved, 'not found'],
+    [queueFull, "didn't fit in the queue"],
+    [overLimit, 'over the limit for one playlist'],
+  ].filter(([count]) => count > 0);
+
+  const lines = [added > 0 ? `Added ${songs(added)} from the playlist.` : 'No songs were added.'];
+  if (reasons.length) {
+    const total = reasons.reduce((sum, [count]) => sum + count, 0);
+    const list = reasons.map(([count, reason]) => `${count} ${reason}`).join(', ');
+    lines.push(`Skipped ${total}: ${list}.`);
+  }
+  if (added > 0 && titles.length) {
+    const first = titles.slice(0, TITLES_SHOWN).map((title) => show({ title }));
+    const more = added - first.length;
+    lines.push(`${first.join(', ')}${more > 0 ? ` and ${more} more` : ''}`);
+  }
+  return lines.join('\n');
+}
 
 /** What to tell the user about a failed request. */
 export function friendlyError(name, err) {
@@ -63,8 +103,16 @@ export function friendlyError(name, err) {
     }
     if (status === 400) return "I couldn't use that. Try a link or other search words.";
     if (status === 404) return "I couldn't find that song.";
-    // The song may have been added even though no answer arrived.
-    if (status === null) return "EchoDeck didn't answer. Check /queue before trying again.";
+  }
+  if (name === 'playlist') {
+    if (status === 400 && /queue is full/i.test(detail)) return 'Queue is full.';
+    if (status === 400) return "That isn't a YouTube or Spotify playlist link.";
+    if (status === 404) return "I couldn't load that playlist. It may be private or empty.";
+    if (status === 503) return 'Loading that playlist took too long. Try again later.';
+  }
+  // The songs may have been added even though no answer arrived.
+  if ((name === 'play' || name === 'playlist') && status === null) {
+    return "EchoDeck didn't answer. Check /queue before trying again.";
   }
   if (name === 'skip' && status === 409) return 'That song is already over.';
   if ((name === 'pause' || name === 'resume') && status === 409) return 'Nothing is playing.';
@@ -115,6 +163,13 @@ export function createCommandHandler({
         return `Added ${show(track)} to the queue.`;
       },
     },
+    playlist: {
+      needsVoice: true,
+      async run(interaction) {
+        const url = interaction.options.getString('url', true);
+        return playlistSummary(await control.addPlaylist(url));
+      },
+    },
     queue: {
       onlyForUser: true,
       async run(interaction) {
@@ -123,7 +178,7 @@ export function createCommandHandler({
         listings.set(interaction.user.id, { at: now(), queue });
         if (queue.length === 0) return 'The queue is empty.';
         const lines = queue.slice(0, QUEUE_SHOWN).map((track, i) => `${i + 1}. ${show(track)}`);
-        const total = `${queue.length} ${queue.length === 1 ? 'song' : 'songs'} in the queue`;
+        const total = `${songs(queue.length)} in the queue`;
         const shown = queue.length > QUEUE_SHOWN ? `, first ${QUEUE_SHOWN} shown` : '';
         return `${total}${shown}:\n${lines.join('\n')}`;
       },
@@ -173,6 +228,22 @@ export function createCommandHandler({
         if (!track) throw new Refusal(`There is no song at position ${position}. Check /queue.`);
         await control.remove(track.id);
         return `Removed ${show(track)}.`;
+      },
+    },
+    clear: {
+      needsVoice: true,
+      async run() {
+        const removed = await control.clear();
+        if (removed === 0) return 'The queue is already empty.';
+        const rest = player.current ? ' The current song keeps playing.' : '';
+        return `Removed ${songs(removed)} from the queue.${rest}`;
+      },
+    },
+    stop: {
+      needsVoice: true,
+      async run() {
+        void player.adopt(await control.stop(), { leaveIfIdle: true });
+        return 'Stopped the music and emptied the queue.';
       },
     },
   };
