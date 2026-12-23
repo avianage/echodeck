@@ -12,6 +12,7 @@ const QUEUE_SHOWN = 10;
 const TITLES_SHOWN = 3;
 const NO_MENTIONS = { parse: [] };
 const ALREADY_ACKNOWLEDGED = 40060;
+const UNKNOWN_MESSAGE = 10008;
 
 const command = (name, description) =>
   new SlashCommandBuilder().setName(name).setDescription(description);
@@ -35,6 +36,7 @@ export const COMMAND_DEFINITIONS = [
   ),
   command('queue', 'Show the next songs'),
   command('nowplaying', 'Show the current song'),
+  command('status', 'Show what the player is doing'),
   command('skip', 'Skip the current song'),
   command('pause', 'Pause the music'),
   command('resume', 'Resume the music'),
@@ -54,6 +56,16 @@ class Refusal extends Error {}
 
 /** A title as inline code, where Discord ignores mentions, links and formatting. */
 const show = (track) => `\`${cleanTitle(track.title).replaceAll('`', "'") || 'Untitled'}\``;
+
+/** Text people chose, such as a name: Discord shows it as it is, without links or formatting. */
+const plain = (text) => cleanTitle(text).replace(/[!-/:-@[-`{-~]/g, '\\$&');
+
+/** The name people see for whoever ran the command. */
+function displayName({ member, user }) {
+  // member is raw API data, without displayName, if the server isn't cached.
+  const name = member?.displayName ?? member?.nick ?? user.globalName ?? user.username;
+  return plain(name) || 'Someone';
+}
 
 const songs = (count) => `${count} ${count === 1 ? 'song' : 'songs'}`;
 
@@ -81,6 +93,38 @@ function playlistSummary({ added, skipped, totalFound, titles }) {
     const more = added - first.length;
     lines.push(`${first.join(', ')}${more > 0 ? ` and ${more} more` : ''}`);
   }
+  return lines.join('\n');
+}
+
+/** Like "2d 3h 4m"; seconds only in the first minute. */
+function duration(seconds) {
+  if (seconds < 60) return `${seconds}s`;
+  const parts = [
+    [Math.floor(seconds / 86400), 'd'],
+    [Math.floor(seconds / 3600) % 24, 'h'],
+    [Math.floor(seconds / 60) % 60, 'm'],
+  ];
+  return parts
+    .filter(([value]) => value > 0)
+    .map(([value, unit]) => `${value}${unit}`)
+    .join(' ');
+}
+
+/** The result of getStatus() as text. */
+function statusText({ room, voice, uptimeSeconds }) {
+  const lines = [];
+  if (!room) {
+    lines.push("EchoDeck hasn't answered yet, so I don't know what's playing.");
+  } else {
+    if (!room.upToDate) lines.push("EchoDeck isn't answering. This is what I last saw:");
+    if (room.title === null) lines.push('Nothing is playing.');
+    else lines.push(`${room.isPaused ? 'Paused' : 'Now playing'}: ${show(room)}`);
+    lines.push(`Queue: ${songs(room.queueLength)}`);
+  }
+  const people = `${voice.humans} ${voice.humans === 1 ? 'person' : 'people'}`;
+  const where = `${voice.connected ? 'in' : 'not in'} ${plain(voice.channelName)}`;
+  lines.push(`Voice channel: I'm ${where}, with ${people} there`);
+  lines.push(`Uptime: ${duration(uptimeSeconds)}`);
   return lines.join('\n');
 }
 
@@ -162,6 +206,29 @@ async function answer(interaction, content) {
   else await acknowledge(interaction, 'reply', { ...message, flags: MessageFlags.Ephemeral });
 }
 
+/**
+ * Shows an error only to the user. A public "thinking..." can't become private,
+ * so it is deleted and the error sent as a new message.
+ */
+async function answerPrivately(interaction, content, log) {
+  if (interaction.ephemeral) {
+    await answer(interaction, content);
+    return;
+  }
+  try {
+    await interaction.deleteReply();
+  } catch (err) {
+    // Already gone: the delete was re-sent, like an acknowledgement can be.
+    if (err.code !== UNKNOWN_MESSAGE) {
+      log.warn(`Couldn't delete a public reply: ${describe(err)}`);
+      await answer(interaction, content); // public, but better than "thinking..." forever
+      return;
+    }
+  }
+  const message = { content, allowedMentions: NO_MENTIONS, flags: MessageFlags.Ephemeral };
+  await interaction.followUp(message);
+}
+
 /** Allows `limit` commands per user in any RATE_WINDOW_MS. */
 function createRateLimit({ limit, now }) {
   const used = new Map(); // user id -> times
@@ -181,11 +248,13 @@ function createRateLimit({ limit, now }) {
  * @param {ReturnType<import('./api.js').createControlApi>} deps.control
  * @param {import('./player.js').Player} deps.player
  * @param {(userId: string) => string | null | undefined} deps.voiceChannelOf
+ * @param {() => ReturnType<import('./status.js').getStatus>} deps.status
  */
 export function createCommandHandler({
   control,
   player,
   voiceChannelOf,
+  status,
   config,
   log,
   now = Date.now,
@@ -197,9 +266,11 @@ export function createCommandHandler({
     void player.adopt(await control.playback(action));
   }
 
+  // isPublic: everyone sees that it worked, and who did it. All else is private.
   const commands = {
     play: {
       needsVoice: true,
+      isPublic: true,
       async run(interaction) {
         const track = await control.add(interaction.options.getString('query', true));
         return `Added ${show(track)} to the queue.`;
@@ -207,6 +278,7 @@ export function createCommandHandler({
     },
     playlist: {
       needsVoice: true,
+      isPublic: true,
       async run(interaction) {
         const url = interaction.options.getString('url', true);
         return playlistSummary(await control.addPlaylist(url));
@@ -231,8 +303,12 @@ export function createCommandHandler({
         return `${track.isPaused ? 'Paused' : 'Now playing'}: ${show(track)}`;
       },
     },
+    status: {
+      run: async () => statusText(await status()),
+    },
     skip: {
       needsVoice: true,
+      isPublic: true,
       async run() {
         const current = player.current;
         if (!current) throw new Refusal('Nothing is playing.');
@@ -243,6 +319,7 @@ export function createCommandHandler({
     },
     pause: {
       needsVoice: true,
+      isPublic: true,
       async run() {
         await setPlayback('pause');
         return 'Paused.';
@@ -250,6 +327,7 @@ export function createCommandHandler({
     },
     resume: {
       needsVoice: true,
+      isPublic: true,
       async run() {
         await setPlayback('resume');
         return 'Resumed.';
@@ -272,6 +350,7 @@ export function createCommandHandler({
     },
     clear: {
       needsVoice: true,
+      isPublic: true,
       async run() {
         const removed = await control.clear();
         if (removed === 0) return 'The queue is already empty.';
@@ -281,6 +360,7 @@ export function createCommandHandler({
     },
     stop: {
       needsVoice: true,
+      isPublic: true,
       async run() {
         void player.adopt(await control.stop(), { leaveIfIdle: true });
         return 'Stopped the music and emptied the queue.';
@@ -317,19 +397,21 @@ export function createCommandHandler({
       return 'refused';
     }
 
-    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
+    const isPublic = Boolean(wanted.isPublic);
+    await acknowledge(interaction, 'deferReply', isPublic ? {} : { flags: MessageFlags.Ephemeral });
+    interaction.ephemeral = !isPublic; // discord.js doesn't set it if the answer was lost
     let content;
-    let outcome = 'ok';
     try {
       content = await wanted.run(interaction);
     } catch (err) {
       // Logged before answering, so a failed answer can't hide it.
-      outcome = err instanceof Refusal ? 'refused' : 'failed';
+      const outcome = err instanceof Refusal ? 'refused' : 'failed';
       if (outcome === 'failed') log.warn(`/${name} failed: ${withoutQueries(describe(err))}`);
-      content = friendlyError(name, err);
+      await answerPrivately(interaction, friendlyError(name, err), log);
+      return outcome;
     }
-    await answer(interaction, content);
-    return outcome;
+    await answer(interaction, isPublic ? `${displayName(interaction)}: ${content}` : content);
+    return 'ok';
   }
 
   return async (interaction) => {

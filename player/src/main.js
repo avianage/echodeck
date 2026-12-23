@@ -6,7 +6,10 @@ import { ConfigError, loadConfig, secretsOf } from './config.js';
 import { createLogger, describe } from './log.js';
 import { Player } from './player.js';
 import { checkPrograms } from './programs.js';
+import { getStatus } from './status.js';
 import { createVoice } from './voice.js';
+
+const startedAt = Date.now();
 
 let config;
 try {
@@ -66,6 +69,7 @@ client.once(Events.ClientReady, async () => {
         control: createControlApi({ baseUrl, controlKey }),
         player,
         voiceChannelOf: (userId) => guild.voiceStates.cache.get(userId)?.channelId,
+        status: () => getStatus({ player, voice, channelName: channel.name, startedAt }),
         config,
         log,
       });

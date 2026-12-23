@@ -17,8 +17,9 @@ const GUILD = '123456789012345678';
 const VOICE = '223456789012345678';
 const TEXT = '323456789012345678';
 const USER = '423456789012345678';
-const LOOKUPS = ['queue', 'nowplaying'];
+const LOOKUPS = ['queue', 'nowplaying', 'status'];
 const NEED_VOICE = ['play', 'playlist', 'skip', 'pause', 'resume', 'remove', 'clear', 'stop'];
+const PUBLIC = NEED_VOICE.filter((name) => name !== 'remove');
 const NAMES = [...LOOKUPS, ...NEED_VOICE];
 
 const song = (id, title = `Title ${id}`) => ({ id, title });
@@ -35,7 +36,9 @@ const json = (status, body, headers = {}) =>
  *    discord.js sends it again and throws the 40060 that comes back.
  *  - 'other process': something else has already acknowledged it.
  *  - 'expired': it no longer knows the interaction.
- *  - 'edit fails': the acknowledgement works, editing the reply doesn't.
+ *  - 'delete fails': the reply can't be deleted.
+ *  - 'already deleted': deleting works, but was sent twice, so it reports 10008.
+ *  - 'down': after the acknowledgement, nothing works.
  */
 class FakeInteraction {
   id = '5';
@@ -45,11 +48,14 @@ class FakeInteraction {
   ephemeral = null;
   acknowledgements = 0;
   answers = 0;
+  original = 'none'; // the first reply: none, thinking, shown or deleted
   onAcknowledge = () => {};
   client = { rest: new EventEmitter() };
 
   constructor({ name, user = USER, guildId = GUILD, channelId = TEXT, options = {}, discord }) {
     Object.assign(this, { commandName: name, guildId, channelId, discord, user: { id: user } });
+    this.user.username = 'sam_01';
+    this.member = { displayName: 'Sam' };
     this.options = { getString: (key) => options[key], getInteger: (key) => options[key] };
     if (discord === 'other process') this.acknowledgements = 1;
   }
@@ -74,6 +80,8 @@ class FakeInteraction {
     }
     this.acknowledgements += 1;
     this.ephemeral = flags === MessageFlags.Ephemeral;
+    this.visibleTo = this.ephemeral ? 'user' : 'everyone';
+    this.original = 'thinking';
     this.onAcknowledge();
     if (this.discord === 'resent') {
       this.#respond(0);
@@ -88,6 +96,12 @@ class FakeInteraction {
     assert.deepEqual(allowedMentions, { parse: [] });
     this.content = content;
     this.answers += 1;
+    if (this.original === 'thinking') this.original = 'shown';
+  }
+
+  #needsReply() {
+    if (!this.deferred && !this.replied) throw new Error('The reply has not been sent yet');
+    if (this.discord === 'down') throw new Error('Discord is down');
   }
 
   async deferReply({ flags }) {
@@ -104,17 +118,49 @@ class FakeInteraction {
   }
 
   async editReply(message) {
-    if (!this.deferred && !this.replied) throw new Error('The reply has not been sent yet');
-    if (this.discord === 'edit fails') throw new Error('Discord is down');
+    this.#needsReply();
+    assert.notEqual(this.original, 'deleted');
     this.#show(message);
     this.replied = true;
+  }
+
+  async deleteReply() {
+    this.#needsReply();
+    if (this.discord === 'delete fails') throw new Error('Missing Access');
+    this.original = 'deleted';
+    this.visibleTo = null;
+    if (this.discord === 'already deleted') {
+      throw Object.assign(new Error('Unknown Message'), { code: 10008 });
+    }
+  }
+
+  async followUp(message) {
+    this.#needsReply();
+    // While the first reply says "thinking...", Discord puts a follow-up there
+    // instead, and it stays as public or private as that reply was.
+    if (this.original !== 'thinking') {
+      this.visibleTo = message.flags === MessageFlags.Ephemeral ? 'user' : 'everyone';
+    }
+    this.#show(message);
   }
 }
 const alreadyAcknowledged = () =>
   Object.assign(new Error('Interaction has already been acknowledged.'), { code: 40060 });
 
+const STATUS = {
+  room: { title: 'Title cur', isPaused: false, queueLength: 2, upToDate: true },
+  voice: { channelName: 'Music', connected: true, humans: 3 },
+  uptimeSeconds: 100_000,
+};
+
 /** The real handler and API client, with a fake EchoDeck, player and Discord around them. */
-function setup({ responses = [], current = song('cur'), inVoice = true, config = {} } = {}) {
+function setup({
+  responses = [],
+  current = song('cur'),
+  inVoice = true,
+  config = {},
+  status = async () => STATUS,
+} = {}) {
   const requests = [];
   const adopted = [];
   const deferredAfter = []; // how many requests had been sent when each reply was deferred
@@ -140,6 +186,7 @@ function setup({ responses = [], current = song('cur'), inVoice = true, config =
       adopt: async (s, options) => adopted.push(options ? [s, options] : s),
     },
     voiceChannelOf: () => (inVoice ? VOICE : undefined),
+    status,
     config: {
       guildId: GUILD,
       voiceChannelId: VOICE,
@@ -157,17 +204,19 @@ function setup({ responses = [], current = song('cur'), inVoice = true, config =
    * the handler doesn't throw and that there is one acknowledgement and one
    * answer, unless Discord is told to fail (see FakeInteraction).
    */
-  async function run(name, { user, guildId, channelId, discord, ...options } = {}) {
+  async function run(name, { user, guildId, channelId, discord, member, ...options } = {}) {
     const interaction = new FakeInteraction({ name, user, guildId, channelId, options, discord });
+    if (member) interaction.member = member;
     interaction.onAcknowledge = () => deferredAfter.push(requests.length);
     await handle(interaction);
     if (!discord) {
       assert.equal(interaction.acknowledgements, 1, name);
       assert.equal(interaction.answers, 1, name);
+      assert.notEqual(interaction.original, 'thinking', name);
     }
     assert.equal(interaction.client.rest.listenerCount('response'), 0);
-    const { deferred, content, ephemeral } = interaction;
-    return { deferred, content, ephemeral };
+    const { deferred, content, visibleTo } = interaction;
+    return { deferred, content, ephemeral: visibleTo === 'user' };
   }
   return { deferredAfter, run, handle, requests, adopted, lines, clock };
 }
@@ -210,7 +259,7 @@ describe('who may use commands', () => {
   it('accepts the set channel and people on the allowlist', async () => {
     const config = { commandChannelId: TEXT, allowedUserIds: [USER] };
     const { run } = setup({ config, responses: [json(200, state)] });
-    assert.equal((await run('pause')).content, 'Paused.');
+    assert.equal((await run('pause')).content, 'Sam: Paused.');
   });
 
   it('refuses changes from outside the voice channel', async () => {
@@ -236,7 +285,7 @@ describe('rate limit', () => {
     const responses = Array.from({ length: 7 }, () => json(200, state));
     const { run, requests, clock } = setup({ responses });
     for (let i = 0; i < 5; i += 1) {
-      assert.equal((await run('pause')).content, 'Paused.');
+      assert.equal((await run('pause')).content, 'Sam: Paused.');
       clock.t += 1000;
     }
     const sixth = await run('pause');
@@ -244,9 +293,9 @@ describe('rate limit', () => {
     assert.equal(sixth.ephemeral, true);
     assert.equal(requests.length, 5);
 
-    assert.equal((await run('pause', { user: '1' })).content, 'Paused.'); // someone else
+    assert.equal((await run('pause', { user: '1' })).content, 'Sam: Paused.'); // someone else
     clock.t += RATE_WINDOW_MS - 5000; // the first one has left the window
-    assert.equal((await run('pause')).content, 'Paused.');
+    assert.equal((await run('pause')).content, 'Sam: Paused.');
     assert.match((await run('pause')).content, /too fast/);
   });
 
@@ -265,8 +314,8 @@ describe('commands', () => {
     const seen = await run('play', { query: 'new song' });
     assert.deepEqual(seen, {
       deferred: true,
-      content: 'Added `New` to the queue.',
-      ephemeral: true,
+      content: 'Sam: Added `New` to the queue.',
+      ephemeral: false,
     });
     assert.equal(requests[0].call, 'POST /queue');
     assert.deepEqual(requests[0].body, { query: 'new song' });
@@ -303,7 +352,7 @@ describe('commands', () => {
 
   it("/skip skips the player's current track and passes the new state on", async () => {
     const { run, requests, adopted } = setup({ responses: [json(200, state)] });
-    assert.equal((await run('skip')).content, 'Skipped `Title cur`.');
+    assert.equal((await run('skip')).content, 'Sam: Skipped `Title cur`.');
     assert.equal(requests[0].call, 'POST /skip');
     assert.deepEqual(requests[0].body, { fromStreamId: 'cur' });
     assert.deepEqual(adopted, [state]);
@@ -318,8 +367,8 @@ describe('commands', () => {
   });
 
   for (const [name, reply] of [
-    ['pause', 'Paused.'],
-    ['resume', 'Resumed.'],
+    ['pause', 'Sam: Paused.'],
+    ['resume', 'Sam: Resumed.'],
   ]) {
     it(`/${name} sets the playback state`, async () => {
       const { run, requests, adopted } = setup({ responses: [json(200, state)] });
@@ -396,7 +445,7 @@ describe('commands', () => {
       });
       const seen = await run('playlist', { url: PLAYLIST });
       assert.equal(seen.deferred, true);
-      assert.equal(seen.ephemeral, true);
+      assert.equal(seen.ephemeral, false);
       assert.deepEqual(deferredAfter, [0]);
       assert.equal(requests[0].call, 'POST /queue/playlist');
       assert.deepEqual(requests[0].body, { url: PLAYLIST });
@@ -412,20 +461,20 @@ describe('commands', () => {
     it('shows the first 3 titles', async () => {
       assert.equal(
         await reply(answer(5)),
-        'Added 5 songs from the playlist.\n`T1`, `T2`, `T3` and 2 more',
+        'Sam: Added 5 songs from the playlist.\n`T1`, `T2`, `T3` and 2 more',
       );
-      assert.equal(await reply(answer(1)), 'Added 1 song from the playlist.\n`T1`');
+      assert.equal(await reply(answer(1)), 'Sam: Added 1 song from the playlist.\n`T1`');
     });
 
     it('says why songs were skipped', async () => {
       const skipped = { blocked: 1, duplicate: 2, unresolved: 3, queueFull: 4 };
       assert.equal(
         await reply(answer(2, skipped, { totalFound: 42 })),
-        "Added 2 songs from the playlist.\nSkipped 40: 1 blocked, 2 already queued, 3 not found, 4 didn't fit in the queue, 30 over the limit for one playlist.\n`T1`, `T2`",
+        "Sam: Added 2 songs from the playlist.\nSkipped 40: 1 blocked, 2 already queued, 3 not found, 4 didn't fit in the queue, 30 over the limit for one playlist.\n`T1`, `T2`",
       );
       assert.equal(
         await reply(answer(0, { duplicate: 2 })),
-        'No songs were added.\nSkipped 2: 2 already queued.',
+        'Sam: No songs were added.\nSkipped 2: 2 already queued.',
       );
     });
 
@@ -441,8 +490,8 @@ describe('commands', () => {
     const { run, requests, adopted } = setup({ responses: [json(200, { removed: 4 })] });
     assert.deepEqual(await run('clear'), {
       deferred: true,
-      content: 'Removed 4 songs from the queue. The current song keeps playing.',
-      ephemeral: true,
+      content: 'Sam: Removed 4 songs from the queue. The current song keeps playing.',
+      ephemeral: false,
     });
     assert.equal(requests[0].call, 'DELETE /queue');
     assert.deepEqual(adopted, []); // playback isn't touched
@@ -451,8 +500,8 @@ describe('commands', () => {
   it('/clear with nothing playing, or nothing waiting', async () => {
     const responses = [json(200, { removed: 1 }), json(200, { removed: 0 })];
     const { run } = setup({ responses, current: null });
-    assert.equal((await run('clear')).content, 'Removed 1 song from the queue.');
-    assert.equal((await run('clear')).content, 'The queue is already empty.');
+    assert.equal((await run('clear')).content, 'Sam: Removed 1 song from the queue.');
+    assert.equal((await run('clear')).content, 'Sam: The queue is already empty.');
   });
 
   it('/stop hands the new state to the player, to act on at once and leave', async () => {
@@ -460,8 +509,8 @@ describe('commands', () => {
     const { run, requests, adopted } = setup({ responses: [json(200, stopped)] });
     assert.deepEqual(await run('stop'), {
       deferred: true,
-      content: 'Stopped the music and emptied the queue.',
-      ephemeral: true,
+      content: 'Sam: Stopped the music and emptied the queue.',
+      ephemeral: false,
     });
     assert.equal(requests[0].call, 'POST /stop');
     assert.deepEqual(requests[0].body, {});
@@ -472,10 +521,63 @@ describe('commands', () => {
     const title = `\`@everyone\`\n[x](https://evil.test)\u202e${'🎵'.repeat(100)}`;
     const { run } = setup({ responses: [json(201, { stream: song('n', title) })] });
     const { content } = await run('play', { query: 'x' });
-    const shown = /^Added `([^`\n\u202e]*)` to the queue\.$/.exec(content)?.[1];
+    const shown = /^Sam: Added `([^`\n\u202e]*)` to the queue\.$/.exec(content)?.[1];
     assert.ok(shown?.startsWith("'@everyone' [x](https://evil.test) 🎵"), content);
     assert.equal([...shown].length, 80);
     assert.ok(shown.isWellFormed());
+  });
+});
+
+describe('/status', () => {
+  const text = async (status) => {
+    const { run, requests } = setup({ inVoice: false, status: async () => status });
+    const seen = await run('status');
+    assert.equal(seen.ephemeral, true);
+    assert.deepEqual(requests, []);
+    return seen.content.split('\n');
+  };
+
+  it('shows a playing room with the bot in the channel', async () => {
+    assert.deepEqual(await text(STATUS), [
+      'Now playing: `Title cur`',
+      'Queue: 2 songs',
+      "Voice channel: I'm in Music, with 3 people there",
+      'Uptime: 1d 3h 46m',
+    ]);
+  });
+
+  it('shows a paused room with the bot elsewhere', async () => {
+    const lines = await text({
+      room: { ...STATUS.room, isPaused: true, queueLength: 1 },
+      voice: { channelName: 'Music *VIP*', connected: false, humans: 1 },
+      uptimeSeconds: 42,
+    });
+    assert.deepEqual(lines, [
+      'Paused: `Title cur`',
+      'Queue: 1 song',
+      "Voice channel: I'm not in Music \\*VIP\\*, with 1 person there",
+      'Uptime: 42s',
+    ]);
+  });
+
+  it('shows an idle room, and one it cannot see', async () => {
+    const idle = { title: null, isPaused: false, queueLength: 0, upToDate: true };
+    assert.deepEqual((await text({ ...STATUS, room: idle })).slice(0, 2), [
+      'Nothing is playing.',
+      'Queue: 0 songs',
+    ]);
+    const old = await text({ ...STATUS, room: { ...idle, upToDate: false } });
+    assert.match(old[0], /isn't answering/);
+    const unknown = await text({ ...STATUS, room: null, uptimeSeconds: 3600 });
+    assert.match(unknown[0], /hasn't answered yet/);
+    assert.equal(unknown.at(-1), 'Uptime: 1h');
+  });
+
+  it('answers privately when it fails', async () => {
+    const { run } = setup({ status: () => Promise.reject(new Error('boom')) });
+    const seen = await run('status');
+    assert.equal(seen.ephemeral, true);
+    assert.match(seen.content, /Something went wrong/);
   });
 });
 
@@ -545,7 +647,7 @@ describe('error replies', () => {
     assert.equal((await run('pause')).content, 'Too many requests. Try again in 1s.');
     assert.equal(requests.length, 1);
     clock.t += 1000;
-    assert.equal((await run('pause')).content, 'Paused.');
+    assert.equal((await run('pause')).content, 'Sam: Paused.');
   });
 
   it('never shows or logs the key', async () => {
@@ -621,15 +723,19 @@ describe('answering', () => {
     remove: () => [json(200, { queue: [song('a')] }), new Response(null, { status: 204 })],
     clear: () => [json(200, { removed: 1 })],
     stop: () => [json(200, state)],
+    status: () => [],
   };
+  const USES_API = NAMES.filter((name) => name !== 'status');
   const LINE = (name, outcome) =>
     new RegExp(`info /${name} by user ${USER}: ${outcome}, \\d+ ms\n$`);
 
   // run() itself checks for one acknowledgement, one answer and no throw.
-  for (const name of NAMES) {
+  for (const name of USES_API) {
     it(`/${name} is acknowledged and answered once, whatever EchoDeck does`, async () => {
       const ok = setup({ responses: SUCCESS[name]() });
-      await ok.run(name, OPTIONS[name]);
+      const answer = await ok.run(name, OPTIONS[name]);
+      assert.equal(answer.ephemeral, !PUBLIC.includes(name));
+      assert.equal(answer.content.startsWith('Sam: '), PUBLIC.includes(name));
       assert.equal(ok.lines.length, 1);
       assert.match(ok.lines[0], LINE(name, 'ok'));
 
@@ -639,6 +745,7 @@ describe('answering', () => {
         const { run, lines } = setup({ responses: [failure] });
         const seen = await run(name, OPTIONS[name]);
         assert.equal(seen.ephemeral, true);
+        assert.ok(!seen.content.includes('Sam'));
         assert.equal(lines.length, 2);
         assert.match(lines[0], new RegExp(`warn /${name} failed: ApiError: `));
         assert.match(lines[1], LINE(name, 'failed'));
@@ -673,6 +780,7 @@ describe('answering', () => {
       const { run, lines, requests } = setup({ responses: SUCCESS[name]() });
       const seen = await run(name, { ...OPTIONS[name], discord: 'resent' });
       assert.equal(typeof seen.content, 'string');
+      assert.equal(seen.ephemeral, !PUBLIC.includes(name));
       assert.equal(requests.length, SUCCESS[name]().length);
       assert.equal(lines.length, 1);
       assert.match(lines[0], LINE(name, 'ok'));
@@ -703,11 +811,57 @@ describe('answering', () => {
 
   it('logs the original error before a failure to answer', async () => {
     const { run, lines } = setup({ responses: [json(404, { message: 'No such playlist' })] });
-    await run('playlist', { ...OPTIONS.playlist, discord: 'edit fails' });
-    assert.equal(lines.length, 3);
+    await run('playlist', { ...OPTIONS.playlist, discord: 'down' });
+    assert.equal(lines.length, 4);
     assert.match(lines[0], /warn \/playlist failed: ApiError: HTTP 404: No such playlist/);
-    assert.match(lines[1], /warn Couldn't answer \/playlist: Error: Discord is down/);
-    assert.match(lines[2], LINE('playlist', 'unanswered'));
+    assert.match(lines[1], /warn Couldn't delete a public reply: Error: Discord is down/);
+    assert.match(lines[2], /warn Couldn't answer \/playlist: Error: Discord is down/);
+    assert.match(lines[3], LINE('playlist', 'unanswered'));
+  });
+
+  for (const name of PUBLIC) {
+    it(`/${name}: a failure replaces the public message with a private one`, async () => {
+      const fail = async (discord) => {
+        const { run, lines } = setup({ responses: [json(500, {})] });
+        return { ...(await run(name, { ...OPTIONS[name], discord })), lines };
+      };
+      const normal = await fail();
+      assert.equal(normal.ephemeral, true);
+      assert.match(normal.content, /isn't responding/);
+
+      // Deleting was sent twice: it is gone, so the private message still goes out.
+      const gone = await fail('already deleted');
+      assert.deepEqual([gone.ephemeral, gone.content], [true, normal.content]);
+
+      // The acknowledgement was sent twice.
+      const resent = await fail('resent');
+      assert.deepEqual([resent.ephemeral, resent.content], [true, normal.content]);
+
+      // It can't be deleted: the error takes its place, in public.
+      const stuck = await fail('delete fails');
+      assert.deepEqual([stuck.ephemeral, stuck.content], [false, normal.content]);
+      assert.match(stuck.lines[1], /warn Couldn't delete a public reply: Error: Missing Access/);
+      assert.match(stuck.lines[2], LINE(name, 'failed'));
+    });
+  }
+
+  it('shows names as plain text, without mentions, links or formatting', async () => {
+    const nameShown = async (member) => {
+      const { run } = setup({ responses: [json(200, state)] });
+      const { content } = await run('pause', { member }); // the fake checks allowedMentions
+      assert.ok(content.endsWith(': Paused.'), content);
+      return content.slice(0, -': Paused.'.length);
+    };
+    assert.equal(await nameShown({ displayName: 'Zoë 🎵 K' }), 'Zoë 🎵 K');
+    assert.equal(await nameShown({ displayName: '<@123> @everyone' }), '\\<\\@123\\> \\@everyone');
+    assert.equal(
+      await nameShown({ displayName: '# [x](https://e.t)' }),
+      '\\# \\[x\\]\\(https\\:\\/\\/e\\.t\\)',
+    );
+    assert.equal(await nameShown({ displayName: 'a\nb\u202e**' }), 'a b \\*\\*');
+    assert.equal(await nameShown({ displayName: '\u200b' }), 'Someone');
+    assert.equal(await nameShown({ nick: 'Nick' }), 'Nick'); // server not cached
+    assert.equal(await nameShown({ nick: null }), 'sam\\_01');
   });
 
   it('logs no link, search text or key', async () => {
