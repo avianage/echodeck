@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FAILURE_PAUSE_MS, MAX_BACKOFF_MS, Player } from '../src/player.js';
+import { FAILURE_PAUSE_MS, MAX_BACKOFF_MS, Player, RETRY_DELAY_MS } from '../src/player.js';
 import { httpError, setup } from './fakes.js';
 
 /** Waits until steps queued by other steps have run too. */
@@ -212,16 +212,96 @@ describe('track end', () => {
   });
 });
 
+const FORBIDDEN = {
+  failed: true,
+  reason: 'yt-dlp exited with 1: ERROR: unable to download video data: HTTP Error 403: Forbidden',
+};
+
 describe('tracks that will not play', () => {
-  it('retries a track once, then skips it', async () => {
-    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+  /** Fails the current track's first try and its retry. */
+  async function failTwice({ voice, pass }) {
+    await voice.end({ failed: true });
+    await pass(RETRY_DELAY_MS);
+    await voice.end({ failed: true });
+  }
+
+  it('retries a track once after 5 s, then skips it', async () => {
+    const { player, api, voice, pass } = make({ room: { current: 'a', queue: ['b'] } });
     await player.tick();
     await voice.end({ failed: true });
+    await pass(4999);
+    await player.tick(); // a poll while waiting doesn't restart it
+    assert.deepEqual(voice.events, ['join', 'play a']);
+    await pass(1);
     assert.deepEqual(voice.events, ['join', 'play a', 'play a']);
     assert.deepEqual(api.advances, []);
     await voice.end({ failed: true });
     assert.deepEqual(api.advances, ['a']);
     assert.equal(voice.playing.track.id, 'b');
+  });
+
+  it('retries twice, 5 s apart, when yt-dlp got a 403', async () => {
+    const { player, api, voice, pass } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    for (let retry = 1; retry <= 2; retry += 1) {
+      await voice.end(FORBIDDEN);
+      await pass(RETRY_DELAY_MS - 1);
+      assert.equal(voice.playing, null);
+      await pass(1);
+      assert.equal(voice.playing.track.id, 'a');
+    }
+    assert.deepEqual(api.advances, []);
+    await voice.end(FORBIDDEN);
+    assert.deepEqual(api.advances, ['a']);
+    assert.equal(player.failures, 1); // one track, however many tries
+    assert.deepEqual(voice.events, ['join', 'play a', 'play a', 'play a', 'play b']);
+  });
+
+  it('gives the second retry only for a 403 from yt-dlp', async () => {
+    const reasons = [
+      'yt-dlp exited with 1: ERROR: Video unavailable',
+      'yt-dlp exited with 1: ERROR: [youtube] ab403cdefgh: Video unavailable',
+      'ffmpeg exited with 1: 403',
+      'no audio after 30s',
+    ];
+    for (const reason of reasons) {
+      const { player, api, voice, pass } = make({ room: { current: 'a', queue: ['b'] } });
+      await player.tick();
+      await voice.end({ failed: true, reason });
+      await pass(RETRY_DELAY_MS);
+      await voice.end({ failed: true, reason });
+      assert.deepEqual(api.advances, ['a'], reason);
+    }
+  });
+
+  it('drops the retry when the track is skipped while it waits', async () => {
+    const { player, api, voice, pass } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    await voice.end({ failed: true });
+    api.change((room) => (room.current = room.queue.shift()));
+    await player.tick();
+    await pass(RETRY_DELAY_MS);
+    assert.deepEqual(voice.events, ['join', 'play a', 'play b']);
+    assert.deepEqual(api.advances, []);
+  });
+
+  it('drops the retry on shutdown', async () => {
+    const { player, voice, pass } = make({ room: { current: 'a' } });
+    await player.tick();
+    await voice.end({ failed: true });
+    await player.shutdown();
+    await pass(RETRY_DELAY_MS);
+    assert.deepEqual(voice.events, ['join', 'play a', 'leave']);
+  });
+
+  it('ignores a duplicate failure while it waits', async () => {
+    const { player, api, voice, pass } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    const ended = await voice.end({ failed: true });
+    await ended.onEnd({ failed: true });
+    await pass(RETRY_DELAY_MS);
+    assert.deepEqual(voice.events, ['join', 'play a', 'play a']);
+    assert.deepEqual(api.advances, []);
   });
 
   it('does not restart a track that failed after it started', async () => {
@@ -234,12 +314,9 @@ describe('tracks that will not play', () => {
 
   it('waits 30 s after 5 in a row, then carries on', async () => {
     const queue = ['b', 'c', 'd', 'e', 'f', 'g'];
-    const { player, api, voice, clock, lines } = make({ room: { current: 'a', queue } });
+    const { player, api, voice, clock, lines, pass } = make({ room: { current: 'a', queue } });
     await player.tick();
-    for (let i = 0; i < 5; i += 1) {
-      await voice.end({ failed: true }); // first try
-      await voice.end({ failed: true }); // second try
-    }
+    for (let i = 0; i < 5; i += 1) await failTwice({ voice, pass });
     assert.deepEqual(api.advances, ['a', 'b', 'c', 'd', 'e']);
     assert.equal(voice.playing, null);
     assert.match(lines.at(-1), /5 tracks in a row/);
@@ -253,27 +330,28 @@ describe('tracks that will not play', () => {
   });
 
   it('counts only failures in a row', async () => {
-    const { player, api, voice } = make({ room: { current: 'a', queue: 'bcdefgh'.split('') } });
+    const queue = 'bcdefgh'.split('');
+    const { player, api, voice, pass } = make({ room: { current: 'a', queue } });
     await player.tick();
-    for (let i = 0; i < 4; i += 1) {
-      await voice.end({ failed: true });
-      await voice.end({ failed: true });
-    }
+    for (let i = 0; i < 4; i += 1) await failTwice({ voice, pass });
     await voice.start(); // e plays
     await voice.end();
-    await voice.end({ failed: true });
-    await voice.end({ failed: true });
+    await failTwice({ voice, pass });
     assert.deepEqual(api.advances, ['a', 'b', 'c', 'd', 'e', 'f']);
     assert.equal(voice.playing.track.id, 'g');
   });
 
   it('treats a play() that throws as a failure', async () => {
-    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    const { player, api, voice, pass } = make({ room: { current: 'a', queue: ['b'] } });
     voice.play = () => {
       throw new Error('bad id');
     };
     await player.tick();
     await settled(player);
+    for (let i = 0; i < 2; i += 1) {
+      await pass(RETRY_DELAY_MS);
+      await settled(player);
+    }
     // Each track gets two tries; then the room is empty.
     assert.deepEqual(api.advances, ['a', 'b']);
     assert.equal(api.current, null);

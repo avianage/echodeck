@@ -4,6 +4,7 @@ import { createApi } from './api.js';
 import { ConfigError, loadConfig, secretsOf } from './config.js';
 import { createLogger, describe } from './log.js';
 import { Player } from './player.js';
+import { checkPrograms } from './programs.js';
 import { createVoice } from './voice.js';
 
 let config;
@@ -15,6 +16,12 @@ try {
   process.exit(1);
 }
 const log = createLogger({ secrets: secretsOf(config) });
+
+const problems = await checkPrograms(config);
+if (problems.length) {
+  for (const problem of problems) log.error(`Not starting: ${problem}`);
+  process.exit(1);
+}
 
 // Only voice states are needed; no privileged intents.
 const client = new Client({

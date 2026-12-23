@@ -8,7 +8,7 @@ import { FFMPEG_ARGS, spawnPipeline, ytdlpArgs } from '../src/audio.js';
 import { loadConfig } from '../src/config.js';
 import { createLogger, redact } from '../src/log.js';
 import { label } from '../src/player.js';
-import { countHumans } from '../src/voice.js';
+import { countHumans, createVoice } from '../src/voice.js';
 
 const KEY = `ed_0123abcd_${'K'.repeat(43)}`;
 const TOKEN = `${'M'.repeat(24)}.${'G'.repeat(6)}.${'s'.repeat(38)}`;
@@ -35,6 +35,7 @@ describe('config', () => {
         ytdlpPath: 'yt-dlp',
         ffmpegPath: 'ffmpeg',
         cookiesFile: null,
+        ytdlpExtraArgs: [],
       },
     );
   });
@@ -59,6 +60,16 @@ describe('config', () => {
     POLL_INTERVAL_MS: ['1999', '0', 'fast', '2500.5', '60001'],
     EMPTY_GRACE_SECONDS: ['-1', '5m'],
     YTDLP_COOKIES_FILE: ['cookies.txt', path.resolve('cookies.txt')],
+    YTDLP_EXTRA_ARGS: [
+      'youtube:player_client=tv',
+      '-x',
+      '--',
+      '--extractor-args --',
+      '--extractor-args -x',
+      '--extractor-args youtube:player_client=tv https://example.test/',
+      '--extractor-args=youtube:player_client=tv https://example.test/',
+      `--password ${TOKEN} stray`,
+    ],
   };
   for (const [name, values] of Object.entries(bad)) {
     for (const value of values) {
@@ -87,6 +98,28 @@ describe('config', () => {
     assert.equal(config.emptyGraceSeconds, 0);
     assert.equal(config.baseUrl, 'https://example.test');
     assert.equal(config.cookiesFile, elsewhere);
+  });
+});
+
+describe('extra yt-dlp arguments', () => {
+  const parse = (value) => loadConfig({ ...ENV, YTDLP_EXTRA_ARGS: value }).ytdlpExtraArgs;
+
+  it('splits options and their values into separate items', () => {
+    assert.deepEqual(parse('  '), []);
+    assert.deepEqual(parse('--extractor-args youtube:player_client=tv'), [
+      '--extractor-args',
+      'youtube:player_client=tv',
+    ]);
+    assert.deepEqual(parse(' --force-ipv4   --extractor-args=youtube:a=b\t--sleep-requests 1 '), [
+      '--force-ipv4',
+      '--extractor-args=youtube:a=b',
+      '--sleep-requests',
+      '1',
+    ]);
+  });
+
+  it('leaves shell syntax as plain text', () => {
+    assert.deepEqual(parse('--referer $(id);`id`|x'), ['--referer', '$(id);`id`|x']);
   });
 });
 
@@ -204,11 +237,23 @@ describe('audio', () => {
     assert.deepEqual(FFMPEG_ARGS.slice(-2), ['ogg', 'pipe:1']);
   });
 
+  it('adds extra arguments after its own and before the URL', () => {
+    const extra = ['--extractor-args', 'youtube:player_client=tv'];
+    assert.deepEqual(ytdlpArgs('dQw4w9WgXcQ', '/srv/echo/cookies.txt', extra).slice(-6), [
+      '--cookies',
+      '/srv/echo/cookies.txt',
+      ...extra,
+      '--',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    ]);
+  });
+
   function fakeSpawn() {
     const children = [];
     const spawnImpl = (command, args, options) => {
       const child = new EventEmitter();
       Object.assign(child, {
+        pid: 1000 + children.length,
         command,
         args,
         options,
@@ -231,6 +276,7 @@ describe('audio', () => {
       ytdlpPath: 'yt',
       ffmpegPath: 'ff',
       cookiesFile: null,
+      extraArgs: ['--extractor-args', 'youtube:player_client=tv'],
       spawnImpl,
     });
 
@@ -242,6 +288,10 @@ describe('audio', () => {
       ['yt', 'ff'],
     );
     assert.ok(children.every((c) => !c.options.shell));
+    assert.deepEqual(children[0].args.slice(-4, -2), [
+      '--extractor-args',
+      'youtube:player_client=tv',
+    ]);
   });
 
   it('fails, and kills ffmpeg, when yt-dlp fails', async () => {
@@ -263,8 +313,13 @@ describe('audio', () => {
   it('fails when a program is missing', async () => {
     const { children, spawnImpl } = fakeSpawn();
     const pipeline = start(spawnImpl);
-    children[1].emit('error', Object.assign(new Error('spawn ff ENOENT'), { code: 'ENOENT' }));
-    assert.equal(pipeline.failed(), 'ffmpeg could not start (ENOENT)');
+    const [ytdlp, ffmpeg] = children;
+    ffmpeg.pid = undefined; // as Node leaves it when the spawn fails
+    ffmpeg.emit('error', Object.assign(new Error('spawn ff ENOENT'), { code: 'ENOENT' }));
+    assert.equal(pipeline.failed(), 'ffmpeg not found (ENOENT); check FFMPEG_PATH');
+    pipeline.kill();
+    assert.deepEqual(ffmpeg.killed, []); // never started, so never killed
+    assert.ok(ytdlp.killed.length > 0);
   });
 
   it('is not a failure when stopped on purpose, or when both exit cleanly', async () => {
@@ -280,6 +335,33 @@ describe('audio', () => {
     await finished.exited(1000);
     assert.equal(finished.failed(), null);
   });
+});
+
+describe('voice', () => {
+  const missing = path.resolve('no-such-program');
+  const present = process.execPath; // any program that exists
+  const cases = [
+    ['yt-dlp', missing, present, 'yt-dlp not found (ENOENT); check YTDLP_PATH'],
+    ['ffmpeg', present, missing, 'ffmpeg not found (ENOENT); check FFMPEG_PATH'],
+    ['yt-dlp and ffmpeg', missing, missing, 'yt-dlp not found (ENOENT); check YTDLP_PATH'],
+  ];
+  for (const [name, ytdlpPath, ffmpegPath, reason] of cases) {
+    it(`fails the track and logs why when ${name} is missing`, { timeout: 10_000 }, async () => {
+      const warnings = [];
+      const voice = createVoice({
+        config: { ytdlpPath, ffmpegPath, cookiesFile: null, ytdlpExtraArgs: [] },
+        log: { info() {}, warn: (line) => warnings.push(line), error() {} },
+      });
+      const outcome = await new Promise((resolve) => {
+        voice.play(
+          { id: 'a', extractedId: 'dQw4w9WgXcQ', title: 'A' },
+          { onStart() {}, onEnd: resolve },
+        );
+      });
+      assert.deepEqual(outcome, { failed: true, reason });
+      assert.deepEqual(warnings, [`"A" (a) failed: ${reason}`]);
+    });
+  }
 });
 
 describe('countHumans', () => {

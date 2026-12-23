@@ -1,13 +1,14 @@
 // yt-dlp -> ffmpeg -> Ogg/Opus, as in bot/voice.js. The URL is built here from
 // a checked video id; EchoDeck never supplies a media URL. yt-dlp picks its own
-// YouTube client: those change often, so keep yt-dlp current rather than pin one.
+// YouTube client: those change often, so keep yt-dlp current rather than pin one here
+// (YTDLP_EXTRA_ARGS can, when a workaround is needed).
 
 import { spawn } from 'node:child_process';
 
 export const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const STDERR_TAIL = 2000;
 
-export function ytdlpArgs(videoId, cookiesFile) {
+export function ytdlpArgs(videoId, cookiesFile, extraArgs = []) {
   if (!VIDEO_ID.test(videoId)) throw new Error('Not a YouTube video id');
   // prettier-ignore
   const args = [
@@ -23,6 +24,7 @@ export function ytdlpArgs(videoId, cookiesFile) {
     '--output', '-',
   ];
   if (cookiesFile) args.push('--cookies', cookiesFile);
+  args.push(...extraArgs); // checked in config.js; last, so they override the ones above
   args.push('--', `https://www.youtube.com/watch?v=${videoId}`);
   return args;
 }
@@ -52,8 +54,15 @@ function tail(stream) {
  * Starts the pipeline. failed() is true once either process failed (not when
  * killed by kill()); exited() resolves when both have exited.
  */
-export function spawnPipeline({ videoId, ytdlpPath, ffmpegPath, cookiesFile, spawnImpl = spawn }) {
-  const args = ytdlpArgs(videoId, cookiesFile);
+export function spawnPipeline({
+  videoId,
+  ytdlpPath,
+  ffmpegPath,
+  cookiesFile,
+  extraArgs,
+  spawnImpl = spawn,
+}) {
+  const args = ytdlpArgs(videoId, cookiesFile, extraArgs);
   const options = { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }; // no shell
   const ytdlp = spawnImpl(ytdlpPath, args, options);
   const ffmpeg = spawnImpl(ffmpegPath, FFMPEG_ARGS, {
@@ -63,20 +72,24 @@ export function spawnPipeline({ videoId, ytdlpPath, ffmpegPath, cookiesFile, spa
   const ytdlpErrors = tail(ytdlp.stderr);
   const ffmpegErrors = tail(ffmpeg.stderr);
 
+  // A program that never started has no pid, and killing it can throw (EINVAL on Windows).
+  const killBoth = () => {
+    for (const child of [ytdlp, ffmpeg]) if (child.pid !== undefined) child.kill('SIGKILL');
+  };
   let killed = false;
   let failure = null;
   const failureListeners = [];
   const fail = (reason) => {
     if (killed || failure) return;
     failure = reason;
-    ytdlp.kill('SIGKILL');
-    ffmpeg.kill('SIGKILL'); // don't let ffmpeg spend minutes on a truncated stream
+    killBoth(); // don't let ffmpeg spend minutes on a truncated stream
     for (const listener of failureListeners) listener(reason);
   };
-  const exitOf = (child, name, errors) =>
+  const exitOf = (child, name, setting, errors) =>
     new Promise((resolve) => {
       child.on('error', (err) => {
-        fail(`${name} could not start (${err.code ?? err.message})`);
+        const problem = err.code === 'ENOENT' ? 'not found' : 'could not start';
+        fail(`${name} ${problem} (${err.code ?? err.message}); check ${setting}`);
         resolve();
       });
       child.on('close', (code) => {
@@ -85,8 +98,8 @@ export function spawnPipeline({ videoId, ytdlpPath, ffmpegPath, cookiesFile, spa
       });
     });
   const done = Promise.all([
-    exitOf(ytdlp, 'yt-dlp', ytdlpErrors),
-    exitOf(ffmpeg, 'ffmpeg', ffmpegErrors),
+    exitOf(ytdlp, 'yt-dlp', 'YTDLP_PATH', ytdlpErrors),
+    exitOf(ffmpeg, 'ffmpeg', 'FFMPEG_PATH', ffmpegErrors),
   ]);
 
   ffmpeg.stdin.on('error', (err) => {
@@ -102,8 +115,7 @@ export function spawnPipeline({ videoId, ytdlpPath, ffmpegPath, cookiesFile, spa
       Promise.race([done, new Promise((resolve) => setTimeout(resolve, timeoutMs).unref())]),
     kill() {
       killed = true;
-      ytdlp.kill('SIGKILL');
-      ffmpeg.kill('SIGKILL');
+      killBoth();
     },
   };
 }
