@@ -66,12 +66,22 @@ export class Player {
     return this.state?.current ?? null;
   }
 
-  /** Act on a state EchoDeck returned to a command, without waiting for the next poll. */
-  adopt(state) {
+  /**
+   * Act on a state EchoDeck returned to a command, without waiting for the next
+   * poll. With leaveIfIdle, also leave the channel if the room has nothing left.
+   */
+  adopt(state, { leaveIfIdle = false } = {}) {
     return this.#serial(async () => {
-      if (this.state && state.version <= this.state.version) return; // a poll got there first
-      this.state = state;
-      await this.#reconcile();
+      // Otherwise a poll got there first, and may have seen even newer changes.
+      if (!this.state || state.version > this.state.version) {
+        this.state = state;
+        await this.#reconcile();
+      }
+      if (leaveIfIdle && !this.state.current && this.state.queueLength === 0) {
+        this.#stop();
+        if (this.voice.isConnected()) this.log.info('Stopped with nothing queued; leaving');
+        await this.voice.leave();
+      }
     });
   }
 

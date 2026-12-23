@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { FAILURE_PAUSE_MS, MAX_BACKOFF_MS, Player, RETRY_DELAY_MS } from '../src/player.js';
-import { httpError, setup } from './fakes.js';
+import { httpError, setup, track } from './fakes.js';
 
 /** Waits until steps queued by other steps have run too. */
 async function settled(player) {
@@ -97,6 +97,77 @@ describe('a state returned to a command', () => {
     await player.tick();
     await player.adopt(old);
     assert.deepEqual(voice.events, ['join', 'play b']);
+  });
+});
+
+describe('/stop', () => {
+  /** What POST /stop does to the room. */
+  const stopRoom = (api) =>
+    api.change((room) => Object.assign(room, { current: null, queue: [], isPaused: false }));
+  const LEAVE = { leaveIfIdle: true };
+
+  it('stops and leaves at once, with people still in the channel', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    await voice.start();
+    const calls = api.calls.length;
+    stopRoom(api);
+    await player.adopt(api.state(), LEAVE);
+    assert.deepEqual(voice.events, ['join', 'play a', 'stop a', 'leave']);
+    assert.equal(api.calls.length, calls); // no poll, and the track isn't reported
+
+    await player.tick();
+    assert.equal(voice.connected, false); // it doesn't come back for an idle room
+  });
+
+  it('leaves even when a poll saw the stop first', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    stopRoom(api);
+    await player.tick();
+    assert.equal(voice.connected, true);
+    await player.adopt(api.state(), LEAVE);
+    assert.deepEqual(voice.events, ['join', 'play a', 'stop a', 'leave']);
+  });
+
+  it('stays when a song was added right after', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    stopRoom(api);
+    const stopped = api.state();
+    api.change((room) => room.queue.push(track('b')));
+    await player.tick(); // sees the new song before the stop's answer arrives
+    await player.adopt(stopped, LEAVE);
+    assert.deepEqual(voice.events, ['join', 'play a', 'stop a', 'play b']);
+  });
+
+  it('cancels a retry that is waiting', async () => {
+    const { player, api, voice, pass } = make({ room: { current: 'a' } });
+    await player.tick();
+    await voice.end({ failed: true });
+    stopRoom(api);
+    await player.adopt(api.state(), LEAVE);
+    await pass(RETRY_DELAY_MS);
+    assert.deepEqual(voice.events, ['join', 'play a', 'leave']);
+    assert.deepEqual(api.advances, []);
+  });
+
+  it('comes back when something is queued again', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    stopRoom(api);
+    await player.adopt(api.state(), LEAVE);
+    api.change((room) => room.queue.push(track('b')));
+    await player.tick();
+    assert.deepEqual(voice.events.slice(-2), ['join', 'play b']);
+  });
+
+  it('is the only thing that leaves early: a queue that runs out does not', async () => {
+    const { player, api, voice } = make({ room: { current: 'a' } });
+    await player.tick();
+    await voice.end();
+    assert.equal(api.current, null);
+    assert.equal(voice.connected, true);
   });
 });
 
