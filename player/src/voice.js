@@ -119,6 +119,7 @@ export function createVoice({ client, guild, config, log }) {
         ytdlpPath: config.ytdlpPath,
         ffmpegPath: config.ffmpegPath,
         cookiesFile: config.cookiesFile,
+        extraArgs: config.ytdlpExtraArgs,
       });
       const resource = createAudioResource(pipeline.output, { inputType: StreamType.OggOpus });
       const playing = { resource, pipeline, started: false, onStart };
@@ -130,7 +131,7 @@ export function createVoice({ client, guild, config, log }) {
         pipeline.kill();
         audioPlayer.stop(true);
         if (failure) log.warn(`${label(track)} failed: ${failure}`);
-        onEnd({ failed: Boolean(failure) });
+        onEnd({ failed: Boolean(failure), reason: failure || null });
       };
       playing.onStart = () => {
         clearTimeout(timer);

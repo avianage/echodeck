@@ -15,7 +15,7 @@ It runs as its own Discord bot, **Echo Player**, and uses an EchoDeck key with o
 | A track ends | Reports it once (`advance` with its id), then plays what EchoDeck says is next |
 
 - **Listeners:** bots don't count, including Hermes. With nobody in the channel it doesn't join or start anything. If the channel empties it keeps playing for `EMPTY_GRACE_SECONDS`, then stops and leaves. It comes back when someone joins and a track is current, and starts that track from the beginning.
-- **Broken tracks:** a track that fails before making any sound gets one more try, then is reported as finished so the queue keeps moving. After 5 failures in a row it stops for 30 seconds.
+- **Broken tracks:** a track that fails before making any sound is tried again after 5 seconds, then reported as finished so the queue keeps moving. It gets one retry, or two if yt-dlp's error is a 403. After 5 failures in a row it stops for 30 seconds.
 - **Errors from EchoDeck:** it backs off from the poll interval up to a minute, and waits as long as a 429's `Retry-After` says. A report that failed is retried with the same track id; it never reports a track twice or replays one it already finished.
 - **Voice:** it reconnects after a short drop and rejoins after a long one.
 - **Secrets:** the token and the key are removed from every log line.
@@ -54,10 +54,22 @@ All settings come from the environment. The names are listed in [`.env.example`]
 | `YTDLP_PATH` | no | `yt-dlp` | |
 | `FFMPEG_PATH` | no | `ffmpeg` | |
 | `YTDLP_COOKIES_FILE` | no | | Absolute path, outside this folder |
+| `YTDLP_EXTRA_ARGS` | no | | Extra yt-dlp options, separated by spaces |
 
-The player refuses to start if a required setting is missing or malformed.
+The player refuses to start if a required setting is missing or malformed. Before logging in to Discord it also runs `yt-dlp --version` and `ffmpeg -version`, and refuses to start if either is missing, fails, or takes more than 10 seconds. The log names the setting to check.
 
 **Cookies** are only needed if YouTube starts asking the box to sign in. Export them from a throwaway account, never your own, and keep the file outside the repo. yt-dlp rewrites the file, so the service has to be able to write to it. Never commit it.
+
+**Extra yt-dlp options** let you work around a YouTube change without changing the code, for example by picking another YouTube client:
+
+```bash
+YTDLP_EXTRA_ARGS=--extractor-args youtube:player_client=tv
+```
+
+- They are added after the player's own options, so they override them. Don't change `--output` or `--quiet`: the player needs both.
+- Only options starting with `--` are accepted, each with at most one value. Write a value that starts with `-` as `--name=-value`.
+- The setting is split on spaces and no shell is involved, so quotes aren't removed and a value can't contain a space.
+- The player checks the shape, not whether yt-dlp knows the option. A wrong option makes every track fail, with yt-dlp's error in the log.
 
 ## 4a. Run on an LXC with systemd
 

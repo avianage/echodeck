@@ -140,6 +140,16 @@ export function setup({ room = {}, humans = 1, config = {} } = {}) {
   const api = new FakeRoom(room);
   const voice = new FakeVoice({ humans });
   const clock = { t: 1_000_000 };
+  const timers = [];
+  /** Moves the clock on and runs the timers that came due. */
+  const pass = async (ms) => {
+    clock.t += ms;
+    const due = timers.filter((timer) => timer.at <= clock.t);
+    for (const timer of due) {
+      timers.splice(timers.indexOf(timer), 1);
+      await timer.fn();
+    }
+  };
   const lines = [];
   const log = {
     info: (m) => lines.push(`info ${m}`),
@@ -154,5 +164,7 @@ export function setup({ room = {}, humans = 1, config = {} } = {}) {
     log,
     config: { pollIntervalMs: 2500, emptyGraceSeconds: 300, ...config },
     now: () => clock.t,
+    setTimer: (fn, ms) => timers.push({ at: clock.t + ms, fn }),
+    pass,
   };
 }

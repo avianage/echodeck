@@ -32,6 +32,28 @@ function baseUrl(raw) {
   return value;
 }
 
+/**
+ * Splits YTDLP_EXTRA_ARGS on whitespace into argv items: "--" options, each
+ * followed by at most one value. A bare "--", a short option or a stray word is
+ * refused, since yt-dlp would take a stray word as another URL to download.
+ */
+function extraArgs(raw) {
+  const args = (raw ?? '').trim().split(/\s+/).filter(Boolean);
+  let valueAllowed = false;
+  for (const arg of args) {
+    if (/^--[A-Za-z0-9]/.test(arg)) {
+      valueAllowed = !arg.includes('='); // --name=value already has its value
+    } else if (valueAllowed && !arg.startsWith('-')) {
+      valueAllowed = false;
+    } else {
+      throw new ConfigError(
+        'YTDLP_EXTRA_ARGS must be options starting with "--", each with at most one value and no spaces inside it',
+      );
+    }
+  }
+  return args;
+}
+
 /** Reads and checks the environment. Messages name the variable, never its value. */
 export function loadConfig(env) {
   const missing = [
@@ -78,6 +100,7 @@ export function loadConfig(env) {
     ytdlpPath: (env.YTDLP_PATH ?? '').trim() || 'yt-dlp',
     ffmpegPath: (env.FFMPEG_PATH ?? '').trim() || 'ffmpeg',
     cookiesFile,
+    ytdlpExtraArgs: extraArgs(env.YTDLP_EXTRA_ARGS),
   };
 }
 

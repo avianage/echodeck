@@ -1,13 +1,17 @@
 // The player's state machine. It follows EchoDeck and never edits the queue,
 // except to report that a track ended. Everything here runs one step at a
-// time, and time comes from now(), so tests need no timers.
+// time, and time comes from now() and setTimer(), so tests need no real timers.
 
 import { describe } from './log.js';
 
 export const MAX_FAILURES = 5;
 export const FAILURE_PAUSE_MS = 30000;
 export const MAX_BACKOFF_MS = 60000;
+export const RETRY_DELAY_MS = 5000;
 const REMEMBERED_TRACKS = 100;
+
+/** How often to retry a track that failed before any sound. YouTube's 403s often pass. */
+const retriesFor = (reason) => (/^yt-dlp\b.*\b403\b/.test(reason ?? '') ? 2 : 1);
 
 /** A track for the log: its title (from the internet, so cleaned) and id. */
 export function label(track) {
@@ -25,9 +29,10 @@ export class Player {
    * @param {{pollIntervalMs: number, emptyGraceSeconds: number}} deps.config
    * @param {{info: Function, warn: Function, error: Function}} deps.log
    * @param {() => number} [deps.now]
+   * @param {(fn: Function, ms: number) => unknown} [deps.setTimer]
    */
-  constructor({ api, voice, config, log, now = Date.now }) {
-    Object.assign(this, { api, voice, config, log, now });
+  constructor({ api, voice, config, log, now = Date.now, setTimer = setTimeout }) {
+    Object.assign(this, { api, voice, config, log, now, setTimer });
     this.state = null; // last full player state from EchoDeck
     this.playback = null; // { token, id, track, attempt, started }
     this.tokens = 0;
@@ -182,7 +187,7 @@ export class Player {
   #start(track, attempt) {
     const token = ++this.tokens;
     this.playback = { token, id: track.id, track, attempt, started: false };
-    this.log.info(`Playing ${label(track)}${attempt > 1 ? ' (second try)' : ''}`);
+    this.log.info(`Playing ${label(track)}${attempt > 1 ? ` (try ${attempt})` : ''}`);
     const ended = (outcome) => this.#serial(() => this.#ended(token, outcome));
     try {
       this.voice.play(track, {
@@ -207,18 +212,29 @@ export class Player {
     this.failures = 0;
   }
 
-  async #ended(token, { failed = false } = {}) {
+  #retry(token) {
+    if (this.playback?.token !== token) return; // skipped, stopped or left meanwhile
+    this.#start(this.playback.track, this.playback.attempt + 1);
+  }
+
+  async #ended(token, { failed = false, reason = null } = {}) {
     const playback = this.playback;
     if (playback?.token !== token) return; // stopped on purpose, or already handled
-    this.playback = null;
     const { id, track, attempt, started } = playback;
 
-    // Most failures before any sound are a network blip: try the same track once more.
-    if (failed && !started && attempt === 1 && this.state?.current?.id === id) {
-      this.log.warn(`Couldn't play ${label(track)}; trying again`);
-      this.#start(track, 2);
+    // Most failures before any sound are a network blip: wait, then try the same track again.
+    if (failed && !started && attempt <= retriesFor(reason) && this.state?.current?.id === id) {
+      this.log.warn(
+        `Couldn't play ${label(track)}; trying again in ${Math.ceil(RETRY_DELAY_MS / 1000)}s`,
+      );
+      // It stays this.playback while it waits, so polls don't restart it. The new
+      // token drops late events; a skip or stop clears it, which cancels the retry.
+      const waiting = ++this.tokens;
+      this.playback = { ...playback, token: waiting };
+      this.setTimer(() => this.#serial(() => this.#retry(waiting)), RETRY_DELAY_MS);
       return;
     }
+    this.playback = null;
     if (failed) {
       this.failures += 1;
       this.log.warn(`Couldn't play ${label(track)}; skipping it (${this.failures} in a row)`);
