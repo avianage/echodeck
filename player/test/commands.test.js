@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import { MessageFlags } from 'discord.js';
 import { createControlApi } from '../src/api.js';
@@ -25,6 +26,93 @@ const state = { version: 2, current: null, isPaused: false, queueLength: 0, next
 const json = (status, body, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers });
 
+/**
+ * A command as discord.js presents it, with Discord's rule: it can be
+ * acknowledged once, by reply() or deferReply(), and again is error 40060.
+ *
+ * `discord` makes Discord misbehave:
+ *  - 'resent': it accepts the acknowledgement but the answer is lost, so
+ *    discord.js sends it again and throws the 40060 that comes back.
+ *  - 'other process': something else has already acknowledged it.
+ *  - 'expired': it no longer knows the interaction.
+ *  - 'edit fails': the acknowledgement works, editing the reply doesn't.
+ */
+class FakeInteraction {
+  id = '5';
+  deferred = false;
+  replied = false;
+  content = null; // what the user sees; null while it says "thinking..."
+  ephemeral = null;
+  acknowledgements = 0;
+  answers = 0;
+  onAcknowledge = () => {};
+  client = { rest: new EventEmitter() };
+
+  constructor({ name, user = USER, guildId = GUILD, channelId = TEXT, options = {}, discord }) {
+    Object.assign(this, { commandName: name, guildId, channelId, discord, user: { id: user } });
+    this.options = { getString: (key) => options[key], getInteger: (key) => options[key] };
+    if (discord === 'other process') this.acknowledgements = 1;
+  }
+
+  isChatInputCommand() {
+    return true;
+  }
+
+  #respond(retries) {
+    const path = `/interactions/${this.id}/token/callback`;
+    this.client.rest.emit('response', { path, retries });
+  }
+
+  #acknowledge(flags) {
+    if (this.discord === 'expired') {
+      this.#respond(0);
+      throw Object.assign(new Error('Unknown interaction'), { code: 10062 });
+    }
+    if (this.acknowledgements > 0) {
+      this.#respond(0);
+      throw alreadyAcknowledged();
+    }
+    this.acknowledgements += 1;
+    this.ephemeral = flags === MessageFlags.Ephemeral;
+    this.onAcknowledge();
+    if (this.discord === 'resent') {
+      this.#respond(0);
+      this.#respond(1);
+      return alreadyAcknowledged(); // thrown by the caller, once the message is up
+    }
+    return null;
+  }
+
+  #show({ content, allowedMentions }) {
+    assert.equal(typeof content, 'string');
+    assert.deepEqual(allowedMentions, { parse: [] });
+    this.content = content;
+    this.answers += 1;
+  }
+
+  async deferReply({ flags }) {
+    const lost = this.#acknowledge(flags);
+    if (lost) throw lost;
+    this.deferred = true;
+  }
+
+  async reply(message) {
+    const lost = this.#acknowledge(message.flags);
+    this.#show(message);
+    if (lost) throw lost;
+    this.replied = true;
+  }
+
+  async editReply(message) {
+    if (!this.deferred && !this.replied) throw new Error('The reply has not been sent yet');
+    if (this.discord === 'edit fails') throw new Error('Discord is down');
+    this.#show(message);
+    this.replied = true;
+  }
+}
+const alreadyAcknowledged = () =>
+  Object.assign(new Error('Interaction has already been acknowledged.'), { code: 40060 });
+
 /** The real handler and API client, with a fake EchoDeck, player and Discord around them. */
 function setup({ responses = [], current = song('cur'), inVoice = true, config = {} } = {}) {
   const requests = [];
@@ -43,7 +131,7 @@ function setup({ responses = [], current = song('cur'), inVoice = true, config =
     const next = responses.shift();
     if (!next) throw new Error('unexpected request');
     if (next instanceof Error) throw next;
-    return next;
+    return typeof next === 'function' ? next(init) : next;
   };
   const handle = createCommandHandler({
     control: createControlApi({ baseUrl: 'https://e.test', controlKey: KEY, fetchImpl, now }),
@@ -64,36 +152,22 @@ function setup({ responses = [], current = song('cur'), inVoice = true, config =
     now,
   });
 
-  /** Runs a command; returns what the user ends up seeing. */
-  async function run(
-    commandName,
-    { user = USER, guildId = GUILD, channelId = TEXT, ...opts } = {},
-  ) {
-    const seen = { deferred: false, content: null, ephemeral: null };
-    const isEphemeral = (options) => options?.flags === MessageFlags.Ephemeral;
-    const show = (options, ephemeral) => {
-      assert.deepEqual(options.allowedMentions, { parse: [] });
-      Object.assign(seen, { content: options.content, ephemeral });
-    };
-    await handle({
-      isChatInputCommand: () => true,
-      commandName,
-      guildId,
-      channelId,
-      user: { id: user },
-      options: { getString: (name) => opts[name], getInteger: (name) => opts[name] },
-      reply: async (options) => show(options, isEphemeral(options)),
-      deferReply: async (options) => {
-        seen.requestsBefore = requests.length;
-        Object.assign(seen, { deferred: true, ephemeral: isEphemeral(options) });
-      },
-      editReply: async (options) => show(options, seen.ephemeral),
-      deleteReply: async () => Object.assign(seen, { ephemeral: null }),
-      followUp: async (options) => show(options, isEphemeral(options)),
-    });
-    const { requestsBefore, ...result } = seen;
-    if (requestsBefore !== undefined) deferredAfter.push(requestsBefore);
-    return result;
+  /**
+   * Runs a command; returns what the user ends up seeing. Every run checks that
+   * the handler doesn't throw and that there is one acknowledgement and one
+   * answer, unless Discord is told to fail (see FakeInteraction).
+   */
+  async function run(name, { user, guildId, channelId, discord, ...options } = {}) {
+    const interaction = new FakeInteraction({ name, user, guildId, channelId, options, discord });
+    interaction.onAcknowledge = () => deferredAfter.push(requests.length);
+    await handle(interaction);
+    if (!discord) {
+      assert.equal(interaction.acknowledgements, 1, name);
+      assert.equal(interaction.answers, 1, name);
+    }
+    assert.equal(interaction.client.rest.listenerCount('response'), 0);
+    const { deferred, content, ephemeral } = interaction;
+    return { deferred, content, ephemeral };
   }
   return { deferredAfter, run, handle, requests, adopted, lines, clock };
 }
@@ -192,7 +266,7 @@ describe('commands', () => {
     assert.deepEqual(seen, {
       deferred: true,
       content: 'Added `New` to the queue.',
-      ephemeral: false,
+      ephemeral: true,
     });
     assert.equal(requests[0].call, 'POST /queue');
     assert.deepEqual(requests[0].body, { query: 'new song' });
@@ -322,7 +396,7 @@ describe('commands', () => {
       });
       const seen = await run('playlist', { url: PLAYLIST });
       assert.equal(seen.deferred, true);
-      assert.equal(seen.ephemeral, false);
+      assert.equal(seen.ephemeral, true);
       assert.deepEqual(deferredAfter, [0]);
       assert.equal(requests[0].call, 'POST /queue/playlist');
       assert.deepEqual(requests[0].body, { url: PLAYLIST });
@@ -368,7 +442,7 @@ describe('commands', () => {
     assert.deepEqual(await run('clear'), {
       deferred: true,
       content: 'Removed 4 songs from the queue. The current song keeps playing.',
-      ephemeral: false,
+      ephemeral: true,
     });
     assert.equal(requests[0].call, 'DELETE /queue');
     assert.deepEqual(adopted, []); // playback isn't touched
@@ -387,7 +461,7 @@ describe('commands', () => {
     assert.deepEqual(await run('stop'), {
       deferred: true,
       content: 'Stopped the music and emptied the queue.',
-      ephemeral: false,
+      ephemeral: true,
     });
     assert.equal(requests[0].call, 'POST /stop');
     assert.deepEqual(requests[0].body, {});
@@ -402,22 +476,6 @@ describe('commands', () => {
     assert.ok(shown?.startsWith("'@everyone' [x](https://evil.test) 🎵"), content);
     assert.equal([...shown].length, 80);
     assert.ok(shown.isWellFormed());
-  });
-
-  it('does nothing when Discord does not accept the deferral', async () => {
-    const { handle, requests, lines } = setup();
-    await handle({
-      isChatInputCommand: () => true,
-      commandName: 'skip',
-      guildId: GUILD,
-      channelId: TEXT,
-      user: { id: USER },
-      deferReply: async () => {
-        throw new Error('Unknown interaction');
-      },
-    });
-    assert.deepEqual(requests, []);
-    assert.match(lines[0], /Couldn't answer a command: Error: Unknown interaction/);
   });
 });
 
@@ -540,5 +598,141 @@ describe('registration', () => {
     const { log, lines } = logger();
     await registerCommands({ guild, config: { controlKey: KEY }, log });
     assert.match(lines[0], /error Couldn't register the slash commands: Error: Missing Access/);
+  });
+});
+
+describe('answering', () => {
+  const playlistResult = {
+    added: 1,
+    skipped: { blocked: 0, duplicate: 0, unresolved: 0, queueFull: 0 },
+    totalFound: 1,
+    queueLength: 1,
+    titles: ['T'],
+  };
+  /** The replies EchoDeck sends when each command succeeds. */
+  const SUCCESS = {
+    play: () => [json(201, { stream: song('n') })],
+    playlist: () => [json(201, playlistResult)],
+    queue: () => [json(200, { queue: [song('a')] })],
+    nowplaying: () => [json(200, { nowPlaying: song('a') })],
+    skip: () => [json(200, state)],
+    pause: () => [json(200, state)],
+    resume: () => [json(200, state)],
+    remove: () => [json(200, { queue: [song('a')] }), new Response(null, { status: 204 })],
+    clear: () => [json(200, { removed: 1 })],
+    stop: () => [json(200, state)],
+  };
+  const LINE = (name, outcome) =>
+    new RegExp(`info /${name} by user ${USER}: ${outcome}, \\d+ ms\n$`);
+
+  // run() itself checks for one acknowledgement, one answer and no throw.
+  for (const name of NAMES) {
+    it(`/${name} is acknowledged and answered once, whatever EchoDeck does`, async () => {
+      const ok = setup({ responses: SUCCESS[name]() });
+      await ok.run(name, OPTIONS[name]);
+      assert.equal(ok.lines.length, 1);
+      assert.match(ok.lines[0], LINE(name, 'ok'));
+
+      const failures = [400, 401, 403, 404, 409, 429, 500, 503].map((status) => json(status, {}));
+      failures.push(new Response('<html>', { status: 502 }), json(200, null), new Error('reset'));
+      for (const failure of failures) {
+        const { run, lines } = setup({ responses: [failure] });
+        const seen = await run(name, OPTIONS[name]);
+        assert.equal(seen.ephemeral, true);
+        assert.equal(lines.length, 2);
+        assert.match(lines[0], new RegExp(`warn /${name} failed: ApiError: `));
+        assert.match(lines[1], LINE(name, 'failed'));
+      }
+
+      const refused = setup({ config: { allowedUserIds: ['1'] } });
+      await refused.run(name, OPTIONS[name]);
+      assert.equal(refused.lines.length, 1);
+      assert.match(refused.lines[0], LINE(name, 'refused'));
+    });
+
+    it(`/${name} is answered when EchoDeck never replies`, async (t) => {
+      const timeouts = [];
+      // Expires at once, whatever the limit, but the way AbortSignal.timeout does.
+      t.mock.method(AbortSignal, 'timeout', (ms) => {
+        timeouts.push(ms);
+        const controller = new AbortController();
+        setImmediate(() => controller.abort(new DOMException('late', 'TimeoutError')));
+        return controller.signal;
+      });
+      const hang = ({ signal }) =>
+        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+      const { run, lines } = setup({ responses: [hang] });
+      const { content } = await run(name, OPTIONS[name]);
+      const adds = name === 'play' || name === 'playlist';
+      assert.deepEqual(timeouts, [adds ? 30_000 : 10_000]);
+      assert.match(content, adds ? /Check \/queue before trying again/ : /isn't responding/);
+      assert.match(lines[0], new RegExp(`warn /${name} failed: ApiError: EchoDeck timed out`));
+    });
+
+    it(`/${name} runs once and is answered when discord.js sends the deferral twice`, async () => {
+      const { run, lines, requests } = setup({ responses: SUCCESS[name]() });
+      const seen = await run(name, { ...OPTIONS[name], discord: 'resent' });
+      assert.equal(typeof seen.content, 'string');
+      assert.equal(requests.length, SUCCESS[name]().length);
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], LINE(name, 'ok'));
+    });
+  }
+
+  it('leaves a refusal alone when discord.js sends it twice', async () => {
+    const { run, lines } = setup({ inVoice: false });
+    const seen = await run('stop', { discord: 'resent' });
+    assert.match(seen.content, /Join/);
+    assert.match(lines[0], LINE('stop', 'refused'));
+  });
+
+  it('does not run a command that another process has answered', async () => {
+    const { run, requests, lines } = setup();
+    await run('play', { ...OPTIONS.play, discord: 'other process' });
+    assert.deepEqual(requests, []);
+    assert.match(lines[0], /warn Couldn't answer \/play: Error: another process answered it first/);
+    assert.match(lines[1], LINE('play', 'unanswered'));
+  });
+
+  it('does not run a command Discord has given up on', async () => {
+    const { run, requests, lines } = setup();
+    await run('skip', { discord: 'expired' });
+    assert.deepEqual(requests, []);
+    assert.match(lines[0], /Couldn't answer \/skip: Error: Unknown interaction/);
+  });
+
+  it('logs the original error before a failure to answer', async () => {
+    const { run, lines } = setup({ responses: [json(404, { message: 'No such playlist' })] });
+    await run('playlist', { ...OPTIONS.playlist, discord: 'edit fails' });
+    assert.equal(lines.length, 3);
+    assert.match(lines[0], /warn \/playlist failed: ApiError: HTTP 404: No such playlist/);
+    assert.match(lines[1], /warn Couldn't answer \/playlist: Error: Discord is down/);
+    assert.match(lines[2], LINE('playlist', 'unanswered'));
+  });
+
+  it('logs no link, search text or key', async () => {
+    const message = `bad ${PLAYLIST}&si=private ${KEY}`;
+    const { run, lines } = setup({
+      responses: [json(400, { message }), ...SUCCESS.playlist(), ...SUCCESS.play()],
+    });
+    await run('playlist', OPTIONS.playlist);
+    await run('playlist', OPTIONS.playlist);
+    await run('play', OPTIONS.play);
+    const logged = lines.join('');
+    assert.match(logged, /HTTP 400: bad https:\/\/www\.youtube\.com\/playlist /);
+    for (const secret of ['list=', 'private', KEY, 'a song']) assert.ok(!logged.includes(secret));
+  });
+
+  it('logs how long a command took', async () => {
+    const { run, lines, clock } = setup({
+      responses: [
+        () => {
+          clock.t += 1234;
+          return json(200, state);
+        },
+      ],
+    });
+    await run('pause');
+    assert.match(lines[0], /\/pause by user \d+: ok, 1234 ms/);
   });
 });
