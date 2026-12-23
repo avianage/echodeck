@@ -179,6 +179,7 @@ function createResponder({ call, control, player, status, config, log, sleep, no
   async function run({ name, rest }) {
     if (!withinLimit(chatId)) return { outcome: 'refused', text: TOO_FAST };
     if (!name) return { outcome: 'refused', text: "I don't know that command. See /help." };
+    player.onActivity();
     if (name === 'help') return { outcome: 'ok', text: HELP };
 
     const { action = name, args: read, isSlow } = COMMANDS[name];

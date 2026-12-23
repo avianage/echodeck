@@ -1,6 +1,6 @@
 # echo-player
 
-Plays the queue of an EchoDeck room in one Discord voice channel. EchoDeck decides what plays; this service only follows it. It polls `GET /api/agent/v1/player-state` and reports finished tracks with `POST /api/agent/v1/player/advance`. On its own it never adds, removes or skips songs. With a second key it also offers [slash commands](#slash-commands), so people can control the music without Echo (Hermes), which is a separate bot, and [control from Telegram](#telegram) for one person.
+Plays the queue of an EchoDeck room in one Discord voice channel. EchoDeck decides what plays; this service only follows it. It polls `GET /api/agent/v1/player-state` and reports finished tracks with `POST /api/agent/v1/player/advance`. On its own it never adds or skips songs, and the only thing it removes is [a queue nobody came back to](#queue-expiry). With a second key it also offers [slash commands](#slash-commands), so people can control the music without Echo (Hermes), which is a separate bot, and [control from Telegram](#telegram) for one person.
 
 It runs as its own Discord bot, **Echo Player**, and follows the room with an EchoDeck key that has only the `player:state` scope.
 
@@ -21,6 +21,15 @@ It runs as its own Discord bot, **Echo Player**, and follows the room with an Ec
 - **Errors from EchoDeck:** it backs off from the poll interval up to a minute, and waits as long as a 429's `Retry-After` says. A report that failed is retried with the same track id; it never reports a track twice or replays one it already finished.
 - **Voice:** it reconnects after a short drop and rejoins after a long one.
 - **Secrets:** the tokens and the keys are removed from every log line.
+
+## Queue expiry
+
+When songs have been waiting for `QUEUE_EXPIRE_HOURS` (default 72) with the player out of the voice channel and no activity, it removes them, as `/clear` does. The current song stays. It needs `ECHODECK_CONTROL_KEY`; `QUEUE_EXPIRE_HOURS=0` turns it off.
+
+- **Activity** is a song starting, resuming or being queued, on the website too; any command it carries out, from Discord or Telegram; and the player joining or leaving the voice channel.
+- It checks at startup and then every hour, so songs can stay up to an hour longer. It never clears anything while it is in the voice channel, or while EchoDeck isn't answering.
+- It logs how many songs it removed and posts "The queue was cleared after 72 hours of inactivity." where it also says why it left. If clearing fails, the log says so once and it tries again at each check.
+- The time of the last activity is in `last-activity.json` in `STATE_DIR`, so a restart doesn't start the wait again. The file holds nothing else. If it is missing or damaged, the wait starts from now. If it can't be written, the log has one warning and a restart does start the wait again.
 
 ## Slash commands
 
@@ -112,7 +121,9 @@ All settings come from the environment. The names are listed in [`.env.example`]
 | `POLL_INTERVAL_MS` | no | `2500` | 2000 to 60000. The API allows 60 requests a minute per key |
 | `EMPTY_GRACE_SECONDS` | no | `300` | How long to stay in an empty channel |
 | `IDLE_LEAVE_SECONDS` | no | `300` | How long to stay with nothing playing, 60 to 86400 |
-| `DISCORD_ANNOUNCE_CHANNEL_ID` | no | | Where to say why it left. Default: the voice channel's text chat |
+| `QUEUE_EXPIRE_HOURS` | no | `72` | Clear waiting songs after this long without activity, up to 8760. `0`: never |
+| `STATE_DIR` | no | `./state` | Writable folder for the [queue expiry](#queue-expiry). A relative path starts at this folder |
+| `DISCORD_ANNOUNCE_CHANNEL_ID` | no | | Where to say why it left or cleared the queue. Default: the voice channel's text chat |
 | `YTDLP_PATH` | no | `yt-dlp` | |
 | `FFMPEG_PATH` | no | `ffmpeg` | |
 | `YTDLP_COOKIES_FILE` | no | | Absolute path, outside this folder |
@@ -156,6 +167,12 @@ systemctl daemon-reload && systemctl enable --now echo-player
 journalctl -u echo-player -f
 ```
 
+The unit makes everything read-only except `/var/lib/echo-player`, which systemd creates (`StateDirectory=`), and sets `STATE_DIR` to it. **If you installed the unit before `STATE_DIR` existed**, add this line under `[Service]`, or copy the unit again, then run `systemctl daemon-reload && systemctl restart echo-player`:
+
+```ini
+Environment=STATE_DIR=/var/lib/echo-player
+```
+
 Update yt-dlp now and then (`yt-dlp -U`, or download it again). Most playback failures are an old yt-dlp.
 
 ## 4b. Or run with Docker
@@ -163,10 +180,11 @@ Update yt-dlp now and then (`yt-dlp -U`, or download it again). Most playback fa
 ```bash
 docker build -t echo-player player/
 docker run -d --name echo-player --restart unless-stopped \
-  --env-file /etc/echo-player/echo-player.env echo-player
+  --env-file /etc/echo-player/echo-player.env \
+  -v echo-player-state:/app/state echo-player
 ```
 
-The image contains no secrets. For cookies, mount the file and set `YTDLP_COOKIES_FILE` to its path inside the container.
+The image contains no secrets. The volume keeps the time of the last activity when you replace the container. For cookies, mount the file and set `YTDLP_COOKIES_FILE` to its path inside the container.
 
 ## Development
 

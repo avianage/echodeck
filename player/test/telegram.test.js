@@ -75,6 +75,7 @@ function setup(t, { echodeck = [], current = song('cur'), config = {}, backlog =
   const lines = [];
   const adopted = [];
   const played = [];
+  const noticed = [];
   const stop = new AbortController();
   t.after(() => stop.abort());
   const options = {
@@ -87,6 +88,7 @@ function setup(t, { echodeck = [], current = song('cur'), config = {}, backlog =
     player: {
       current,
       activity: async () => played.push('activity'),
+      onActivity: () => noticed.push(clock.t),
       adopt: async (...args) => adopted.push(args),
     },
     status: async () => ({
@@ -124,7 +126,7 @@ function setup(t, { echodeck = [], current = song('cur'), config = {}, backlog =
     return replies().at(-1);
   }
   return {
-    ...{ adopted, ask, called, calls, clock, deliver, fail, lines, listening, played },
+    ...{ adopted, ask, called, calls, clock, deliver, fail, lines, listening, noticed, played },
     ...{ replies, requests, sleeps, start, stop, options },
   };
 }
@@ -318,6 +320,14 @@ describe('Telegram: commands', () => {
     await env.ask('/play x');
     assert.deepEqual(env.adopted, [[state], [state, { leaveIfIdle: true }]]);
     assert.deepEqual(env.played, ['activity']);
+  });
+
+  it('count as activity for the queue expiry, if known', async (t) => {
+    const env = await started(t);
+    await env.ask('/help');
+    await env.ask('/status');
+    await env.ask('hello');
+    assert.equal(env.noticed.length, 2);
   });
 
   it('/remove means the list last shown', async (t) => {

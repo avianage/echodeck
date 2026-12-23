@@ -140,6 +140,8 @@ export function loadConfig(env) {
     pollIntervalMs: integer(env, 'POLL_INTERVAL_MS', 2500, 2000, 60000),
     emptyGraceSeconds: integer(env, 'EMPTY_GRACE_SECONDS', 300, 0, 86400),
     idleLeaveSeconds: integer(env, 'IDLE_LEAVE_SECONDS', 300, 60, 86400),
+    queueExpireHours: integer(env, 'QUEUE_EXPIRE_HOURS', 72, 0, 8760), // 0: never
+    stateDir: path.resolve(PLAYER_DIR, (env.STATE_DIR ?? '').trim() || 'state'),
     ytdlpPath: (env.YTDLP_PATH ?? '').trim() || 'yt-dlp',
     ffmpegPath: (env.FFMPEG_PATH ?? '').trim() || 'ffmpeg',
     cookiesFile,

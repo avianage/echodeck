@@ -66,6 +66,8 @@ export class Player {
     this.emptySince = null; // when the channel was last seen without humans
     this.idleSince = null; // when it was last connected without playing anything
     this.leftPaused = null; // the paused track it left for being idle; don't rejoin for it
+    this.onActivity = () => {}; // see #noticeActivity
+    this.seen = { connected: false, room: null }; // as of the last step
     this.stopped = false;
     this.chain = Promise.resolve();
   }
@@ -87,6 +89,14 @@ export class Player {
       this.leftPaused = null;
       await this.#reconcile();
     });
+  }
+
+  /** Posts a text in Discord. If that fails, one warning and nothing else. */
+  notify(text) {
+    // Not awaited: a slow or failing message must not hold up the player.
+    Promise.resolve()
+      .then(() => this.announce(text))
+      .catch((err) => this.log.warn(`Couldn't announce that: ${describe(err)}`));
   }
 
   /** The room's current track as last seen, or null. */
@@ -125,6 +135,7 @@ export class Player {
       .then(() => (this.stopped ? undefined : step()))
       .catch((err) => this.log.error(`Player step failed: ${describe(err)}`))
       .then(() => this.#checkIdle())
+      .then(() => this.#noticeActivity())
       .catch((err) => this.log.error(`Idle check failed: ${describe(err)}`));
     return this.chain;
   }
@@ -135,10 +146,29 @@ export class Player {
     if (!this.voice.isConnected()) return;
     this.log.info(notice);
     await this.voice.leave();
-    // Not awaited: a slow or failing message must not hold up the player.
-    Promise.resolve()
-      .then(() => this.announce(notice))
-      .catch((err) => this.log.warn(`Couldn't announce that: ${describe(err)}`));
+    this.notify(notice);
+  }
+
+  /**
+   * Runs after every step. Calls onActivity when it joined or left the channel,
+   * or when a track started, resumed or was queued in the room, here or on the web.
+   * The first state after a restart isn't news.
+   */
+  #noticeActivity() {
+    const before = this.seen;
+    const room = this.state && {
+      id: this.state.current?.id ?? null,
+      isPaused: this.state.isPaused,
+      queueLength: this.state.queueLength,
+    };
+    this.seen = { connected: this.voice.isConnected(), room };
+
+    const old = before.room;
+    const started = old && room.id !== null && room.id !== old.id;
+    const resumed = old && room.id !== null && old.isPaused && !room.isPaused;
+    const queued = old && room.queueLength > old.queueLength;
+    const moved = this.seen.connected !== before.connected;
+    if (moved || started || resumed || queued) this.onActivity();
   }
 
   /** Runs after every step, so also on polls while EchoDeck is down. */
