@@ -16,7 +16,7 @@ export interface ApiKeyAuth {
 // lastUsedAt is informational, so a busy key doesn't need a write per request.
 const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
 
-function positiveIntEnv(name: string, fallback: number): number {
+export function positiveIntEnv(name: string, fallback: number): number {
   const value = parseInt(process.env[name] ?? '', 10);
   return value > 0 ? value : fallback;
 }

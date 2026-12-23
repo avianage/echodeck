@@ -45,7 +45,8 @@ export async function notifyRoomChanged(roomId: string) {
   }
 }
 
-async function blockedIds(tx: Tx, videoIds: string[]): Promise<Set<string>> {
+/** Which of these videos are on the blocklist. */
+export async function blockedIds(tx: Tx, videoIds: string[]): Promise<Set<string>> {
   const blocked = await tx.blockedVideo.findMany({
     where: { videoId: { in: videoIds } },
     select: { videoId: true },
@@ -74,6 +75,20 @@ export async function findNextPlayable(tx: Tx, roomId: string): Promise<Stream |
     if (playable) return playable;
     if (candidates.length < CANDIDATE_BATCH_SIZE) return null;
   }
+}
+
+/** Marks a track that is no longer current as ended. */
+async function endTrack(tx: Tx, id: string, played: boolean | undefined, now: Date) {
+  await tx.stream.updateMany({
+    where: { id },
+    data: {
+      isLive: false,
+      endedAt: now,
+      // Normally marked when it started, but the web's session setup can
+      // make a still-queued track current.
+      ...(played ? {} : { played: true, playedTs: now }),
+    },
+  });
 }
 
 /**
@@ -106,18 +121,7 @@ export async function advanceRoom({
     const from = row?.streamId ?? null;
     if (expected !== undefined && expected !== from) return { matched: false, changed: false };
 
-    if (from) {
-      await tx.stream.updateMany({
-        where: { id: from },
-        data: {
-          isLive: false,
-          endedAt: now,
-          // Normally marked when it started, but the web's session setup can
-          // make a still-queued track current.
-          ...(row?.stream?.played ? {} : { played: true, playedTs: now }),
-        },
-      });
-    }
+    if (from) await endTrack(tx, from, row?.stream?.played, now);
 
     let next = await findNextPlayable(tx, userId);
     while (next) {
@@ -154,6 +158,77 @@ export async function advanceRoom({
     });
   }
   return result.matched;
+}
+
+/** Deletes the room's unplayed tracks, but never the current one. Returns how many. */
+export async function clearQueue({ userId, keyId }: { userId: string; keyId: string }) {
+  return prismaClient.$transaction(async (tx) => {
+    await lockRoom(tx, userId);
+
+    // The web's session setup can make a still-unplayed track current.
+    const row = await tx.currentStream.findUnique({
+      where: { userId },
+      select: { streamId: true },
+    });
+    const { count } = await tx.stream.deleteMany({
+      where: { userId, played: false, ...(row?.streamId ? { id: { not: row.streamId } } : {}) },
+    });
+    if (count > 0) {
+      await bumpStateVersion(tx, userId);
+      await writeAgentAudit(tx, { keyId, userId, action: 'queue:clear', streamId: null });
+    }
+    return count;
+  });
+}
+
+/**
+ * Ends the current track and deletes the unplayed ones. Returns how many were
+ * deleted. A room with neither is left untouched.
+ */
+export async function stopRoom({ userId, keyId }: { userId: string; keyId: string }) {
+  const now = new Date();
+  const { from, removed } = await prismaClient.$transaction(async (tx) => {
+    await lockRoom(tx, userId);
+
+    const row = await tx.currentStream.findUnique({
+      where: { userId },
+      select: { streamId: true, stream: { select: { played: true } } },
+    });
+    const from = row?.streamId ?? null;
+    // First, so that the current track counts as played and isn't deleted.
+    if (from) await endTrack(tx, from, row?.stream?.played, now);
+    const { count: removed } = await tx.stream.deleteMany({ where: { userId, played: false } });
+    if (!from && removed === 0) return { from, removed };
+
+    if (row) {
+      // Cleared rather than deleted, so stateVersion keeps counting.
+      await tx.currentStream.update({
+        where: { userId },
+        data: {
+          streamId: null,
+          currentTime: 0,
+          isPaused: false,
+          stateVersion: { increment: 1 },
+        },
+      });
+    }
+    await writeAgentAudit(tx, { keyId, userId, action: 'stop', streamId: from });
+    return { from, removed };
+  });
+
+  if (from) {
+    // A stream id that isn't theirs makes web viewers reload the room, which is
+    // now empty. isPaused silences them until then.
+    broadcastToStream(userId, {
+      type: 'sync',
+      stream: { id: null },
+      currentTime: 0,
+      computedTime: 0,
+      isPaused: true,
+      updatedAt: now.toISOString(),
+    });
+  }
+  return removed;
 }
 
 /** Pauses or resumes the room. Returns false if nothing is playing. */

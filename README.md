@@ -130,6 +130,8 @@
 | `RATE_LIMIT_CREATE_STREAM` | `20` | Max queue additions per minute. |
 | `RATE_LIMIT_AGENT` | `60` | Max `/api/agent/v1` requests per API key per window. |
 | `RATE_LIMIT_AGENT_WINDOW_SECONDS` | `60` | Length of the agent rate-limit window in seconds. |
+| `AGENT_PLAYLIST_MAX_TRACKS` | `50` | Max tracks taken from one playlist by `POST /api/agent/v1/queue/playlist`. |
+| `AGENT_PLAYLIST_MAX_SPOTIFY_TRACKS` | `25` | Same, for Spotify playlists, where each track needs a YouTube search. Never more than `AGENT_PLAYLIST_MAX_TRACKS`. |
 
 ### Agent API Keys
 
@@ -144,14 +146,18 @@ npx tsx scripts/agent-key.ts revoke <id|prefix>
 | Scope | Allows |
 |---|---|
 | `queue:read` | `GET /queue`, `GET /now-playing`, `POST /resolve` |
-| `queue:add` | `POST /queue` |
-| `queue:remove` | `DELETE /queue/{id}` |
-| `playback:control` | `POST /skip`, `POST /playback` |
+| `queue:add` | `POST /queue`, `POST /queue/playlist` |
+| `queue:remove` | `DELETE /queue/{id}`, `DELETE /queue` |
+| `playback:control` | `POST /skip`, `POST /playback`, `POST /stop` |
 | `player:state` | `GET /player-state`, `POST /player/advance` (for echo-player) |
 
 A key's scopes are fixed: to change them, create a new key and revoke the old one. Give echo-player its own key.
 
 **Player loop:** poll `GET /player-state?sinceVersion=<last version>` every 2 seconds or slower; the default limit is 60 requests per minute per key. When `current` is null and `next` is not empty, call `POST /player/advance` with `{ "finishedStreamId": null }` to start. When a track ends, call it with that track's id. Repeating either call is safe. Changes made through the API are recorded in `AgentAuditLog`.
+
+**Playlists:** `POST /queue/playlist` with `{ "url": "https://..." }` takes a YouTube or Spotify playlist link and adds its first tracks, as many as fit in the queue. It skips blocked videos and ones already waiting, and reports counts for each. Tracks past the per-request limit are left out. It can take up to about 20 seconds, so give the client a longer timeout than that. For YouTube only the first page (about 100 tracks) is read, and private playlists don't work.
+
+**Clear and stop:** `DELETE /queue` removes everything waiting and lets the current track play on. `POST /stop` also ends the current track. Both are safe to repeat.
 
 `create` makes the `echo_agent` service user if it is missing and prints the key once; only its hash is stored.
 
