@@ -1,8 +1,8 @@
 # echo-player
 
-Plays the queue of an EchoDeck room in one Discord voice channel. EchoDeck decides what plays; this service only follows it. It polls `GET /api/agent/v1/player-state` and reports finished tracks with `POST /api/agent/v1/player/advance`. It never adds, removes or skips songs, and has no chat commands. Echo (Hermes) does the talking, as a separate bot.
+Plays the queue of an EchoDeck room in one Discord voice channel. EchoDeck decides what plays; this service only follows it. It polls `GET /api/agent/v1/player-state` and reports finished tracks with `POST /api/agent/v1/player/advance`. On its own it never adds, removes or skips songs. With a second key it also offers [slash commands](#slash-commands), so people can control the music without Echo (Hermes), which is a separate bot.
 
-It runs as its own Discord bot, **Echo Player**, and uses an EchoDeck key with only the `player:state` scope.
+It runs as its own Discord bot, **Echo Player**, and follows the room with an EchoDeck key that has only the `player:state` scope.
 
 ## What it does
 
@@ -18,17 +18,35 @@ It runs as its own Discord bot, **Echo Player**, and uses an EchoDeck key with o
 - **Broken tracks:** a track that fails before making any sound is tried again after 5 seconds, then reported as finished so the queue keeps moving. It gets one retry, or two if yt-dlp's error is a 403. After 5 failures in a row it stops for 30 seconds.
 - **Errors from EchoDeck:** it backs off from the poll interval up to a minute, and waits as long as a 429's `Retry-After` says. A report that failed is retried with the same track id; it never reports a track twice or replays one it already finished.
 - **Voice:** it reconnects after a short drop and rejoins after a long one.
-- **Secrets:** the token and the key are removed from every log line.
+- **Secrets:** the token and the keys are removed from every log line.
+
+## Slash commands
+
+Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player logs that once, plays music only and registers no commands.
+
+| Command | What it does | In the voice channel? |
+| --- | --- | --- |
+| `/play query` | Adds a YouTube video, a Spotify track or the best search match | required |
+| `/queue` | Shows the first 10 songs and the total | |
+| `/nowplaying` | Shows the current song | |
+| `/skip` | Skips the current song | required |
+| `/pause`, `/resume` | Pauses or resumes | required |
+| `/remove position` | Removes the song with that number in `/queue` | required |
+
+- They are registered at startup, only in `DISCORD_GUILD_ID`, and **replace every command this bot already has there**.
+- Everyone in the text channel sees what `/play`, `/skip`, `/pause`, `/resume` and `/remove` did. `/queue`, `/nowplaying`, refusals and errors are shown only to the person who asked.
+- `/remove` uses the list you last saw with `/queue` for 5 minutes, so it can't remove a different song because the queue moved. After that it uses the current queue.
+- Everyone in the server can use them unless you set `DISCORD_ALLOWED_USER_IDS` or `DISCORD_COMMAND_CHANNEL_ID`.
 
 ## 1. Create the Discord bot
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), choose **New Application** and name it `Echo Player`.
 2. Under **Bot**, choose **Reset Token** and save the token. It is shown once.
 3. Leave all three **Privileged Gateway Intents** off. The player only uses the Guilds and Guild Voice States intents, which aren't privileged.
-4. Under **OAuth2 → URL Generator**, tick the `bot` scope and the **View Channels**, **Connect** and **Speak** permissions. Open the generated URL and add the bot to your server.
+4. Under **OAuth2 → URL Generator**, tick the `bot` and `applications.commands` scopes and the **View Channels**, **Connect** and **Speak** permissions. Open the generated URL and add the bot to your server.
 5. In Discord, turn on **Settings → Advanced → Developer Mode**. Then right-click the server for `DISCORD_GUILD_ID`, and the voice channel for `DISCORD_VOICE_CHANNEL_ID`, and choose **Copy ID**.
 
-## 2. Create the player key
+## 2. Create the keys
 
 From an EchoDeck checkout with `DATABASE_URL` pointing at production:
 
@@ -37,6 +55,14 @@ npx tsx scripts/agent-key.ts create --name echo-player --scopes player:state
 ```
 
 The key is printed once. It acts only in its owner's room, and with `player:state` it can only read the state and report finished tracks.
+
+For the slash commands, create a second key:
+
+```bash
+npx tsx scripts/agent-key.ts create --name echo-player-commands --scopes queue:read,queue:add,queue:remove,playback:control
+```
+
+Put it in `ECHODECK_CONTROL_KEY`. Both keys must belong to the same owner, or the commands would change a different room.
 
 ## 3. Settings
 
@@ -48,6 +74,10 @@ All settings come from the environment. The names are listed in [`.env.example`]
 | `DISCORD_GUILD_ID` | yes | | Server id |
 | `DISCORD_VOICE_CHANNEL_ID` | yes | | The one voice channel to play in |
 | `ECHODECK_PLAYER_KEY` | yes | | Key with only `player:state` |
+| `ECHODECK_CONTROL_KEY` | no | | Turns on the slash commands. Key with `queue:read`, `queue:add`, `queue:remove` and `playback:control` |
+| `DISCORD_COMMAND_CHANNEL_ID` | no | | If set, commands only work in this channel |
+| `DISCORD_ALLOWED_USER_IDS` | no | | If set, only these users can use commands. Ids separated by commas |
+| `COMMAND_RATE_LIMIT` | no | `5` | Commands per user every 10 seconds, 1 to 100 |
 | `ECHODECK_BASE_URL` | no | `https://echodeck.avianage.in` | Must be `https://`, no path |
 | `POLL_INTERVAL_MS` | no | `2500` | 2000 to 60000. The API allows 60 requests a minute per key |
 | `EMPTY_GRACE_SECONDS` | no | `300` | How long to stay in an empty channel |

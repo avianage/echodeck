@@ -77,6 +77,29 @@ describe('pause and resume', () => {
   });
 });
 
+describe('a state returned to a command', () => {
+  it('is acted on at once, without a poll', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    await player.tick();
+    assert.equal(player.current.id, 'a');
+    const polls = api.calls.length;
+    api.change((room) => (room.current = room.queue.shift()));
+    await player.adopt(api.state());
+    assert.equal(player.current.id, 'b');
+    assert.deepEqual(voice.events, ['join', 'play a', 'stop a', 'play b']);
+    assert.equal(api.calls.length, polls);
+  });
+
+  it('is ignored when a poll has already seen something newer', async () => {
+    const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });
+    const old = api.state();
+    api.change((room) => (room.current = room.queue.shift()));
+    await player.tick();
+    await player.adopt(old);
+    assert.deepEqual(voice.events, ['join', 'play b']);
+  });
+});
+
 describe('changes made elsewhere', () => {
   it('switches track when the room is skipped, without reporting anything', async () => {
     const { player, api, voice } = make({ room: { current: 'a', queue: ['b'] } });

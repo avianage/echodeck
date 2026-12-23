@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
-import { createApi } from './api.js';
+import { createApi, createControlApi } from './api.js';
+import { createCommandHandler, registerCommands } from './commands.js';
 import { ConfigError, loadConfig, secretsOf } from './config.js';
 import { createLogger, describe } from './log.js';
 import { Player } from './player.js';
@@ -58,6 +59,19 @@ client.once(Events.ClientReady, async () => {
         player.voiceChanged();
       }
     });
+
+    if (config.controlKey) {
+      const { baseUrl, controlKey } = config;
+      const handle = createCommandHandler({
+        control: createControlApi({ baseUrl, controlKey }),
+        player,
+        voiceChannelOf: (userId) => guild.voiceStates.cache.get(userId)?.channelId,
+        config,
+        log,
+      });
+      client.on(Events.InteractionCreate, handle);
+    }
+    void registerCommands({ guild, config, log }); // never rejects; music needn't wait for it
 
     log.info(`Logged in as ${client.user.tag}; following ${config.baseUrl}`);
     while (!player.stopped) {

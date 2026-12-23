@@ -13,12 +13,15 @@ const REMEMBERED_TRACKS = 100;
 /** How often to retry a track that failed before any sound. YouTube's 403s often pass. */
 const retriesFor = (reason) => (/^yt-dlp\b.*\b403\b/.test(reason ?? '') ? 2 : 1);
 
-/** A track for the log: its title (from the internet, so cleaned) and id. */
+/** A title comes from the internet: no control characters, and at most 80 characters. */
+export function cleanTitle(title) {
+  const clean = String(title ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ');
+  return [...clean].slice(0, 80).join('').trim(); // by character, so an emoji isn't cut in half
+}
+
+/** A track for the log: its title and id. */
 export function label(track) {
-  const title = String(track?.title ?? '')
-    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ')
-    .slice(0, 80);
-  return `${JSON.stringify(title)} (${track?.id})`;
+  return `${JSON.stringify(cleanTitle(track?.title))} (${track?.id})`;
 }
 
 export class Player {
@@ -56,6 +59,20 @@ export class Player {
   /** Someone joined or left the voice channel, or the connection changed. */
   voiceChanged() {
     return this.#serial(() => this.#reconcile());
+  }
+
+  /** The room's current track as last seen, or null. */
+  get current() {
+    return this.state?.current ?? null;
+  }
+
+  /** Act on a state EchoDeck returned to a command, without waiting for the next poll. */
+  adopt(state) {
+    return this.#serial(async () => {
+      if (this.state && state.version <= this.state.version) return; // a poll got there first
+      this.state = state;
+      await this.#reconcile();
+    });
   }
 
   /** Stop playing and leave, without reporting anything to EchoDeck. */
