@@ -491,6 +491,240 @@ describe('empty channel', () => {
   });
 });
 
+describe('idle', () => {
+  const NOTICE =
+    'Leaving the voice channel after 5 minutes of inactivity. Use /play to bring me back.';
+  const IDLE_MS = 300_000;
+
+  /** Joins, plays `a` to its end and is left with an empty queue. */
+  async function idleRoom(options = {}) {
+    const env = make({ room: { current: 'a' }, ...options });
+    await env.player.tick();
+    await env.voice.start();
+    await env.voice.end();
+    return env;
+  }
+  /** Lets time pass, polling as often as the real loop does. */
+  async function wait({ player, clock }, ms) {
+    for (let left = ms; left > 0; left -= 2500) {
+      clock.t += Math.min(2500, left);
+      await player.tick();
+    }
+  }
+
+  it('leaves with people still there, and says so once', async () => {
+    const env = await idleRoom();
+    await wait(env, IDLE_MS - 1);
+    assert.equal(env.voice.connected, true);
+    assert.deepEqual(env.announced, []);
+    await wait(env, 1);
+    assert.equal(env.voice.connected, false);
+    assert.deepEqual(env.announced, [NOTICE]);
+
+    await wait(env, IDLE_MS * 2);
+    await env.player.voiceChanged();
+    assert.deepEqual(env.voice.events, ['join', 'play a', 'leave']);
+    assert.deepEqual(env.announced, [NOTICE]);
+  });
+
+  it('counts paused as idle, and does not come back while still paused', async () => {
+    const env = make({ room: { current: 'a', queue: ['b'] } });
+    await env.player.tick();
+    await env.voice.start();
+    env.api.change((room) => (room.isPaused = true));
+    await env.player.tick();
+    await wait(env, IDLE_MS);
+    assert.deepEqual(env.announced, [NOTICE]);
+    assert.deepEqual(env.voice.events.slice(-2), ['stop a', 'leave']);
+    assert.deepEqual(env.api.advances, []); // the room keeps its place
+
+    await wait(env, 60_000);
+    await env.player.voiceChanged();
+    assert.equal(env.voice.connected, false);
+
+    env.api.change((room) => (room.isPaused = false)); // resumed, here or on the web
+    await env.player.tick();
+    assert.deepEqual(env.voice.events.slice(-3), ['join', 'play a', 'resume']);
+  });
+
+  it('comes back for /play after leaving a paused room', async () => {
+    const env = make({ room: { current: 'a', isPaused: true } });
+    await env.player.tick();
+    await wait(env, IDLE_MS);
+    assert.equal(env.voice.connected, false);
+    env.api.change((room) => room.queue.push(track('b')));
+    await env.player.activity();
+    assert.equal(env.voice.connected, true);
+    assert.equal(env.voice.paused, true);
+    await wait(env, IDLE_MS); // and leaves again if nobody resumes
+    assert.deepEqual(env.announced, [NOTICE, NOTICE]);
+  });
+
+  it('comes back when a song is queued after the queue ran out', async () => {
+    const env = await idleRoom();
+    await wait(env, IDLE_MS);
+    env.api.change((room) => room.queue.push(track('b')));
+    await env.player.tick();
+    assert.deepEqual(env.voice.events.slice(-2), ['join', 'play b']);
+  });
+
+  it('starts the time again for a track, even a short one between polls', async () => {
+    const env = await idleRoom();
+    await wait(env, IDLE_MS - 2500);
+    env.api.change((room) => room.queue.push(track('b')));
+    await env.player.tick();
+    await env.voice.start();
+    await env.voice.end();
+    await wait(env, IDLE_MS - 1);
+    assert.deepEqual(env.announced, []);
+    await wait(env, 1);
+    assert.deepEqual(env.announced, [NOTICE]);
+  });
+
+  it('starts the time again for a resume, however brief', async () => {
+    const env = make({ room: { current: 'a', isPaused: true } });
+    await env.player.tick();
+    await wait(env, IDLE_MS - 2500);
+    for (const isPaused of [false, true]) {
+      env.api.change((room) => (room.isPaused = isPaused));
+      await env.player.adopt(env.api.state());
+    }
+    await wait(env, IDLE_MS - 1);
+    assert.deepEqual(env.announced, []);
+    await wait(env, 1);
+    assert.deepEqual(env.announced, [NOTICE]);
+  });
+
+  it('starts the time again for /play', async () => {
+    const env = await idleRoom();
+    await wait(env, IDLE_MS - 2500);
+    await env.player.activity();
+    await wait(env, IDLE_MS - 1);
+    assert.deepEqual(env.announced, []);
+    await wait(env, 1);
+    assert.deepEqual(env.announced, [NOTICE]);
+  });
+
+  it('never leaves during a song, however long', async () => {
+    const env = make({ room: { current: 'a' } });
+    await env.player.tick();
+    await env.voice.start();
+    await wait(env, IDLE_MS * 10);
+    assert.equal(env.voice.connected, true);
+    assert.deepEqual(env.announced, []);
+  });
+
+  it('also leaves while EchoDeck is down', async () => {
+    const env = await idleRoom();
+    env.api.failures = Array.from({ length: 50 }, () => httpError(502));
+    await wait(env, IDLE_MS);
+    assert.deepEqual(env.announced, [NOTICE]);
+  });
+
+  it('names the time that is set, and /play only when there are commands', async () => {
+    for (const [idleLeaveSeconds, minutes] of [
+      [60, '1 minute'],
+      [90, '1.5 minutes'],
+      [1200, '20 minutes'],
+    ]) {
+      const env = await idleRoom({ config: { idleLeaveSeconds, controlKey: null } });
+      await wait(env, idleLeaveSeconds * 1000);
+      assert.deepEqual(env.announced, [
+        `Leaving the voice channel after ${minutes} of inactivity.`,
+      ]);
+    }
+  });
+});
+
+describe('announcing', () => {
+  const EMPTY = "Everyone left the voice channel, so I'm leaving.";
+  const STOPPED = "Stopped, so I'm leaving the voice channel.";
+  const stopRoom = (api) =>
+    api.change((room) => Object.assign(room, { current: null, queue: [], isPaused: false }));
+
+  async function emptyOut({ player, voice, clock }) {
+    voice.humans = 0;
+    await player.voiceChanged();
+    clock.t += 300_000;
+    await player.tick();
+  }
+
+  it('says when everyone has left, once', async () => {
+    const env = make({ room: { current: 'a' } });
+    await env.player.tick();
+    await emptyOut(env);
+    await env.player.tick();
+    assert.deepEqual(env.announced, [EMPTY]);
+  });
+
+  it('gives one reason when it was idle and alone', async () => {
+    const env = make({ room: { current: 'a', isPaused: true } });
+    await env.player.tick();
+    await emptyOut(env);
+    assert.deepEqual(env.announced, [EMPTY]);
+  });
+
+  it('says when /stop makes it leave, but not if it was not there', async () => {
+    const { player, api, announced } = make({ room: { current: 'a' } });
+    await player.tick();
+    stopRoom(api);
+    await player.adopt(api.state(), { leaveIfIdle: true });
+    await player.adopt(api.state(), { leaveIfIdle: true });
+    assert.deepEqual(announced, [STOPPED]);
+  });
+
+  it('says nothing on shutdown', async () => {
+    const { player, announced } = make({ room: { current: 'a' } });
+    await player.tick();
+    await player.shutdown();
+    assert.deepEqual(announced, []);
+  });
+
+  for (const [how, announce] of [
+    ['rejects', () => Promise.reject(new Error('Missing Permissions'))],
+    [
+      'throws',
+      () => {
+        throw new Error('Missing Permissions');
+      },
+    ],
+  ]) {
+    it(`carries on when sending ${how}: one warning, one try`, async () => {
+      let tries = 0;
+      const env = setup({ room: { current: 'a' } });
+      const player = new Player({
+        ...env,
+        announce: () => {
+          tries += 1;
+          return announce();
+        },
+      });
+      await player.tick();
+      await emptyOut({ ...env, player });
+      await player.tick();
+      await player.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(tries, 1);
+      const warnings = env.lines.filter((line) => line.startsWith('warn'));
+      assert.deepEqual(warnings, ["warn Couldn't announce that: Error: Missing Permissions"]);
+
+      env.voice.humans = 1;
+      await player.voiceChanged();
+      assert.deepEqual(env.voice.events.slice(-2), ['join', 'play a']);
+    });
+  }
+
+  it('is not held up by a message that never finishes sending', async () => {
+    const env = setup({ room: { current: 'a' } });
+    const player = new Player({ ...env, announce: () => new Promise(() => {}) });
+    await player.tick();
+    await emptyOut({ ...env, player });
+    env.voice.humans = 1;
+    await player.voiceChanged();
+    assert.equal(env.voice.playing.track.id, 'a');
+  });
+});
+
 describe('API errors', () => {
   it('backs off exponentially up to a minute', async () => {
     const { player, api, clock } = make({ room: { current: 'a' } });

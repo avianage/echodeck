@@ -273,6 +273,7 @@ export function createCommandHandler({
       isPublic: true,
       async run(interaction) {
         const track = await control.add(interaction.options.getString('query', true));
+        void player.activity();
         return `Added ${show(track)} to the queue.`;
       },
     },
@@ -281,7 +282,9 @@ export function createCommandHandler({
       isPublic: true,
       async run(interaction) {
         const url = interaction.options.getString('url', true);
-        return playlistSummary(await control.addPlaylist(url));
+        const result = await control.addPlaylist(url);
+        if (result.added > 0) void player.activity();
+        return playlistSummary(result);
       },
     },
     queue: {

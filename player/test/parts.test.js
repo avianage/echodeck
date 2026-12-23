@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { createAnnouncer } from '../src/announce.js';
 import { createApi } from '../src/api.js';
 import { FFMPEG_ARGS, spawnPipeline, ytdlpArgs } from '../src/audio.js';
 import { loadConfig, secretsOf } from '../src/config.js';
@@ -36,6 +37,8 @@ describe('config', () => {
         commandRateLimit: 5,
         pollIntervalMs: 2500,
         emptyGraceSeconds: 300,
+        idleLeaveSeconds: 300,
+        announceChannelId: null,
         ytdlpPath: 'yt-dlp',
         ffmpegPath: 'ffmpeg',
         cookiesFile: null,
@@ -66,6 +69,8 @@ describe('config', () => {
       'x',
     ],
     POLL_INTERVAL_MS: ['1999', '0', 'fast', '2500.5', '60001'],
+    IDLE_LEAVE_SECONDS: ['0', '59', '5m', '86401'],
+    DISCORD_ANNOUNCE_CHANNEL_ID: ['#music', '12'],
     EMPTY_GRACE_SECONDS: ['-1', '5m'],
     YTDLP_COOKIES_FILE: ['cookies.txt', path.resolve('cookies.txt')],
     YTDLP_EXTRA_ARGS: [
@@ -386,6 +391,40 @@ describe('voice', () => {
       assert.deepEqual(warnings, [`"A" (a) failed: ${reason}`]);
     });
   }
+});
+
+describe('announcements', () => {
+  function make(channel, announceChannelId = null) {
+    const fetched = [];
+    const channels = {
+      fetch: async (id) => {
+        fetched.push(id);
+        return channel;
+      },
+    };
+    const config = { announceChannelId, voiceChannelId: 'vc' };
+    return { fetched, announce: createAnnouncer({ guild: { channels }, config }) };
+  }
+
+  it('go to the set channel, or the voice channel, and ping nobody', async () => {
+    const sent = [];
+    const channel = { isSendable: () => true, send: async (message) => sent.push(message) };
+    for (const [id, expected] of [
+      ['text', 'text'],
+      [null, 'vc'],
+    ]) {
+      const { announce, fetched } = make(channel, id);
+      await announce('Bye @everyone');
+      assert.deepEqual(fetched, [expected]);
+    }
+    const message = { content: 'Bye @everyone', allowedMentions: { parse: [] } };
+    assert.deepEqual(sent, [message, message]);
+  });
+
+  it('reject when the channel is gone or takes no messages', async () => {
+    await assert.rejects(make(null).announce('x'), /does not take messages/);
+    await assert.rejects(make({ isSendable: () => false }).announce('x'), /does not take messages/);
+  });
 });
 
 describe('countHumans', () => {

@@ -45,6 +45,16 @@ describe('getStatus', () => {
     });
   });
 
+  it('says it is not in the channel after leaving a paused room', async () => {
+    const { player, clock, status } = make({ room: { current: 'a', isPaused: true } });
+    await player.tick();
+    clock.t += 300_000;
+    await player.tick();
+    const { room, voice } = await status();
+    assert.deepEqual(voice, { channelName: 'Music', connected: false, humans: 1 });
+    assert.deepEqual([room.title, room.isPaused], ['Title a', true]);
+  });
+
   it('says when EchoDeck is not answering', async () => {
     const { player, api, clock, status } = make({ room: { current: 'a' } });
     api.failures.push(httpError(502));

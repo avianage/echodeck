@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { createAnnouncer } from './announce.js';
 import { createApi, createControlApi } from './api.js';
 import { createCommandHandler, registerCommands } from './commands.js';
 import { ConfigError, loadConfig, secretsOf } from './config.js';
@@ -54,7 +55,8 @@ client.once(Events.ClientReady, async () => {
 
     const voice = createVoice({ client, guild, config, log });
     const api = createApi({ baseUrl: config.baseUrl, playerKey: config.playerKey });
-    player = new Player({ api, voice, config, log });
+    const announce = createAnnouncer({ guild, config });
+    player = new Player({ api, voice, config, log, announce });
     voice.onChange = () => player.voiceChanged();
     client.on(Events.VoiceStateUpdate, (before, after) => {
       const ids = [before.channelId, after.channelId];

@@ -15,6 +15,8 @@ It runs as its own Discord bot, **Echo Player**, and follows the room with an Ec
 | A track ends | Reports it once (`advance` with its id), then plays what EchoDeck says is next |
 
 - **Listeners:** bots don't count, including Hermes. With nobody in the channel it doesn't join or start anything. If the channel empties it keeps playing for `EMPTY_GRACE_SECONDS`, then stops and leaves. It comes back when someone joins and a track is current, and starts that track from the beginning.
+- **Idle:** if nothing plays for `IDLE_LEAVE_SECONDS`, because the queue ran out or the room is paused, it leaves even with people in the channel. Playing or resuming a track, `/play` and `/playlist` start the time again. It comes back when a track starts or resumes, from the beginning of the track. If it left while paused, `/play` brings it back but the room stays paused until `/resume`.
+- **Leaving:** it posts why it left: idle, everyone gone, or `/stop`. The message goes to `DISCORD_ANNOUNCE_CHANNEL_ID`, or else to the voice channel's own text chat, and pings nobody. If it can't be sent, the log has one warning and nothing else changes.
 - **Broken tracks:** a track that fails before making any sound is tried again after 5 seconds, then reported as finished so the queue keeps moving. It gets one retry, or two if yt-dlp's error is a 403. After 5 failures in a row it stops for 30 seconds.
 - **Errors from EchoDeck:** it backs off from the poll interval up to a minute, and waits as long as a 429's `Retry-After` says. A report that failed is retried with the same track id; it never reports a track twice or replays one it already finished.
 - **Voice:** it reconnects after a short drop and rejoins after a long one.
@@ -51,7 +53,7 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), choose **New Application** and name it `Echo Player`.
 2. Under **Bot**, choose **Reset Token** and save the token. It is shown once.
 3. Leave all three **Privileged Gateway Intents** off. The player only uses the Guilds and Guild Voice States intents, which aren't privileged.
-4. Under **OAuth2 → URL Generator**, tick the `bot` and `applications.commands` scopes and the **View Channels**, **Connect** and **Speak** permissions. Open the generated URL and add the bot to your server.
+4. Under **OAuth2 → URL Generator**, tick the `bot` and `applications.commands` scopes and the **View Channels**, **Connect**, **Speak** and **Send Messages** permissions. Open the generated URL and add the bot to your server. If the bot is already there, give its role **Send Messages**, or allow it in just the channel used for announcements.
 5. In Discord, turn on **Settings → Advanced → Developer Mode**. Then right-click the server for `DISCORD_GUILD_ID`, and the voice channel for `DISCORD_VOICE_CHANNEL_ID`, and choose **Copy ID**.
 
 ## 2. Create the keys
@@ -89,6 +91,8 @@ All settings come from the environment. The names are listed in [`.env.example`]
 | `ECHODECK_BASE_URL` | no | `https://echodeck.avianage.in` | Must be `https://`, no path |
 | `POLL_INTERVAL_MS` | no | `2500` | 2000 to 60000. The API allows 60 requests a minute per key |
 | `EMPTY_GRACE_SECONDS` | no | `300` | How long to stay in an empty channel |
+| `IDLE_LEAVE_SECONDS` | no | `300` | How long to stay with nothing playing, 60 to 86400 |
+| `DISCORD_ANNOUNCE_CHANNEL_ID` | no | | Where to say why it left. Default: the voice channel's text chat |
 | `YTDLP_PATH` | no | `yt-dlp` | |
 | `FFMPEG_PATH` | no | `ffmpeg` | |
 | `YTDLP_COOKIES_FILE` | no | | Absolute path, outside this folder |

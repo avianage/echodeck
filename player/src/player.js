@@ -13,6 +13,14 @@ const REMEMBERED_TRACKS = 100;
 /** How often to retry a track that failed before any sound. YouTube's 403s often pass. */
 const retriesFor = (reason) => (/^yt-dlp\b.*\b403\b/.test(reason ?? '') ? 2 : 1);
 
+/** What to say when leaving because nothing was playing. */
+function idleNotice({ idleLeaveSeconds, controlKey }) {
+  const minutes = Math.round(idleLeaveSeconds / 6) / 10; // 90 s is 1.5 minutes
+  const unit = minutes === 1 ? 'minute' : 'minutes';
+  const hint = controlKey ? ' Use /play to bring me back.' : ''; // no key, no commands
+  return `Leaving the voice channel after ${minutes} ${unit} of inactivity.${hint}`;
+}
+
 /** A title comes from the internet: no control characters, and at most 80 characters. */
 export function cleanTitle(title) {
   const clean = String(title ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ');
@@ -29,13 +37,22 @@ export class Player {
    * @param {object} deps
    * @param {ReturnType<import('./api.js').createApi>} deps.api
    * @param {object} deps.voice The Discord side; see voice.js.
-   * @param {{pollIntervalMs: number, emptyGraceSeconds: number}} deps.config
+   * @param {object} deps.config Uses pollIntervalMs, emptyGraceSeconds, idleLeaveSeconds and controlKey.
    * @param {{info: Function, warn: Function, error: Function}} deps.log
+   * @param {(text: string) => Promise<void>} [deps.announce] Tells people in Discord.
    * @param {() => number} [deps.now]
    * @param {(fn: Function, ms: number) => unknown} [deps.setTimer]
    */
-  constructor({ api, voice, config, log, now = Date.now, setTimer = setTimeout }) {
-    Object.assign(this, { api, voice, config, log, now, setTimer });
+  constructor({
+    api,
+    voice,
+    config,
+    log,
+    announce = async () => {},
+    now = Date.now,
+    setTimer = setTimeout,
+  }) {
+    Object.assign(this, { api, voice, config, log, announce, now, setTimer });
     this.state = null; // last full player state from EchoDeck
     this.playback = null; // { token, id, track, attempt, started }
     this.tokens = 0;
@@ -47,6 +64,8 @@ export class Player {
     this.apiFailures = 0;
     this.apiRetryAt = 0;
     this.emptySince = null; // when the channel was last seen without humans
+    this.idleSince = null; // when it was last connected without playing anything
+    this.leftPaused = null; // the paused track it left for being idle; don't rejoin for it
     this.stopped = false;
     this.chain = Promise.resolve();
   }
@@ -59,6 +78,15 @@ export class Player {
   /** Someone joined or left the voice channel, or the connection changed. */
   voiceChanged() {
     return this.#serial(() => this.#reconcile());
+  }
+
+  /** Someone queued something: start the idle time again, and come back if it had left. */
+  activity() {
+    return this.#serial(async () => {
+      this.idleSince = null;
+      this.leftPaused = null;
+      await this.#reconcile();
+    });
   }
 
   /** The room's current track as last seen, or null. */
@@ -78,9 +106,7 @@ export class Player {
         await this.#reconcile();
       }
       if (leaveIfIdle && !this.state.current && this.state.queueLength === 0) {
-        this.#stop();
-        if (this.voice.isConnected()) this.log.info('Stopped with nothing queued; leaving');
-        await this.voice.leave();
+        await this.#leave("Stopped, so I'm leaving the voice channel.");
       }
     });
   }
@@ -97,8 +123,38 @@ export class Player {
   #serial(step) {
     this.chain = this.chain
       .then(() => (this.stopped ? undefined : step()))
-      .catch((err) => this.log.error(`Player step failed: ${describe(err)}`));
+      .catch((err) => this.log.error(`Player step failed: ${describe(err)}`))
+      .then(() => this.#checkIdle())
+      .catch((err) => this.log.error(`Idle check failed: ${describe(err)}`));
     return this.chain;
+  }
+
+  /** Stop playing, leave the channel and say why. The room itself isn't changed. */
+  async #leave(notice) {
+    this.#stop();
+    if (!this.voice.isConnected()) return;
+    this.log.info(notice);
+    await this.voice.leave();
+    // Not awaited: a slow or failing message must not hold up the player.
+    Promise.resolve()
+      .then(() => this.announce(notice))
+      .catch((err) => this.log.warn(`Couldn't announce that: ${describe(err)}`));
+  }
+
+  /** Runs after every step, so also on polls while EchoDeck is down. */
+  async #checkIdle() {
+    if (this.stopped) return;
+    // A track that is loading or waiting for its retry counts as playing.
+    const playing = this.playback !== null && !this.state?.isPaused;
+    if (playing || !this.voice.isConnected()) {
+      this.idleSince = null;
+      return;
+    }
+    this.idleSince ??= this.now();
+    if (this.now() - this.idleSince < this.config.idleLeaveSeconds * 1000) return;
+    this.idleSince = null;
+    this.leftPaused = this.state?.isPaused ? (this.current?.id ?? null) : null;
+    await this.#leave(idleNotice(this.config));
   }
 
   async #tick() {
@@ -160,10 +216,8 @@ export class Player {
     } else {
       this.emptySince ??= now;
       if (now - this.emptySince >= this.config.emptyGraceSeconds * 1000) {
-        this.log.info('Voice channel has been empty for the grace period; leaving');
         this.emptySince = null;
-        this.#stop();
-        await this.voice.leave();
+        await this.#leave("Everyone left the voice channel, so I'm leaving.");
         return;
       }
     }
@@ -179,6 +233,8 @@ export class Player {
 
     if (!connected) {
       if (humans === 0) return; // nobody to play to; join when someone comes
+      if (state.isPaused && this.leftPaused === current.id) return; // still idle
+      this.leftPaused = null;
       try {
         await this.voice.join();
       } catch (err) {

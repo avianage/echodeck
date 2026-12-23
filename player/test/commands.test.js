@@ -163,6 +163,7 @@ function setup({
 } = {}) {
   const requests = [];
   const adopted = [];
+  const activity = []; // how many requests had been sent at each sign of activity
   const deferredAfter = []; // how many requests had been sent when each reply was deferred
   const lines = [];
   const clock = { t: 1_000_000 };
@@ -183,6 +184,7 @@ function setup({
     control: createControlApi({ baseUrl: 'https://e.test', controlKey: KEY, fetchImpl, now }),
     player: {
       current,
+      activity: async () => activity.push(requests.length),
       adopt: async (s, options) => adopted.push(options ? [s, options] : s),
     },
     voiceChannelOf: () => (inVoice ? VOICE : undefined),
@@ -218,7 +220,7 @@ function setup({
     const { deferred, content, visibleTo } = interaction;
     return { deferred, content, ephemeral: visibleTo === 'user' };
   }
-  return { deferredAfter, run, handle, requests, adopted, lines, clock };
+  return { activity, deferredAfter, run, handle, requests, adopted, lines, clock };
 }
 
 /** Options that make each command valid. */
@@ -515,6 +517,24 @@ describe('commands', () => {
     assert.equal(requests[0].call, 'POST /stop');
     assert.deepEqual(requests[0].body, {});
     assert.deepEqual(adopted, [[stopped, { leaveIfIdle: true }]]);
+  });
+
+  it('/play and /playlist count as activity, but only when they add something', async () => {
+    const playlist = (added) =>
+      json(201, {
+        added,
+        skipped: { blocked: 0, duplicate: 1 - added, unresolved: 0, queueFull: 0 },
+        totalFound: 1,
+        titles: [],
+      });
+    const { run, activity } = setup({
+      responses: [json(201, { stream: song('n') }), playlist(1), playlist(0), json(404, {})],
+    });
+    await run('play', OPTIONS.play);
+    await run('playlist', OPTIONS.playlist);
+    await run('playlist', OPTIONS.playlist);
+    await run('play', OPTIONS.play);
+    assert.deepEqual(activity, [1, 2]);
   });
 
   it('cleans titles before showing them', async () => {
