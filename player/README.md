@@ -1,6 +1,6 @@
 # echo-player
 
-Plays the queue of an EchoDeck room in one Discord voice channel. EchoDeck decides what plays; this service only follows it. It polls `GET /api/agent/v1/player-state` and reports finished tracks with `POST /api/agent/v1/player/advance`. On its own it never adds, removes or skips songs. With a second key it also offers [slash commands](#slash-commands), so people can control the music without Echo (Hermes), which is a separate bot.
+Plays the queue of an EchoDeck room in one Discord voice channel. EchoDeck decides what plays; this service only follows it. It polls `GET /api/agent/v1/player-state` and reports finished tracks with `POST /api/agent/v1/player/advance`. On its own it never adds, removes or skips songs. With a second key it also offers [slash commands](#slash-commands), so people can control the music without Echo (Hermes), which is a separate bot, and [control from Telegram](#telegram) for one person.
 
 It runs as its own Discord bot, **Echo Player**, and follows the room with an EchoDeck key that has only the `player:state` scope.
 
@@ -20,7 +20,7 @@ It runs as its own Discord bot, **Echo Player**, and follows the room with an Ec
 - **Broken tracks:** a track that fails before making any sound is tried again after 5 seconds, then reported as finished so the queue keeps moving. It gets one retry, or two if yt-dlp's error is a 403. After 5 failures in a row it stops for 30 seconds.
 - **Errors from EchoDeck:** it backs off from the poll interval up to a minute, and waits as long as a 429's `Retry-After` says. A report that failed is retried with the same track id; it never reports a track twice or replays one it already finished.
 - **Voice:** it reconnects after a short drop and rejoins after a long one.
-- **Secrets:** the token and the keys are removed from every log line.
+- **Secrets:** the tokens and the keys are removed from every log line.
 
 ## Slash commands
 
@@ -47,6 +47,24 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 - `/playlist`, `/clear` and `/stop` need an EchoDeck version with `POST /queue/playlist`, `DELETE /queue` and `POST /stop`.
 - `/remove` uses the list you last saw with `/queue` for 5 minutes, so it can't remove a different song because the queue moved. After that it uses the current queue.
 - Everyone in the server can use them unless you set `DISCORD_ALLOWED_USER_IDS` or `DISCORD_COMMAND_CHANNEL_ID`.
+
+## Telegram
+
+Optional. Lets one person control the same room from a private Telegram chat, without being in the voice channel.
+
+1. In Telegram, open **@BotFather**, send `/newbot` and answer its questions. It replies with a token like `123456789:AA...`. Put it in `TELEGRAM_BOT_TOKEN`. Use a new bot: only one program can read a bot's messages.
+2. Open **@userinfobot** and send `/start`. It replies with your numeric id. Put it in `TELEGRAM_ALLOWED_USER_ID`.
+3. Set `ECHODECK_CONTROL_KEY` as well, as for the slash commands, and restart the player. The log says `Telegram control is on`.
+4. Open your new bot in Telegram and press **Start**. It answers with the list of commands.
+
+The commands are `/play <song link or search words>`, `/playlist <playlist link>`, `/queue`, `/now` (or `/nowplaying`), `/status`, `/skip`, `/pause`, `/resume`, `/remove <number>`, `/clear`, `/stop` and `/help`. They do the same as the slash commands and also appear in Telegram's command menu.
+
+- Only private messages from that one person are read. Anyone else, groups and edited messages get no answer and no log line.
+- The Discord channel isn't told what was done from Telegram, except when the player leaves.
+- `/play` adds a song even if nobody is in the voice channel. It starts when someone joins.
+- Commands sent while the player is off are skipped, so an old `/stop` can't surprise anyone.
+- The player asks Telegram for messages, so no port or public address is needed, only outgoing HTTPS to `api.telegram.org`. If Telegram is down, it retries after 1 second, then up to a minute apart, and the music goes on.
+- Whoever has the token can read what you send the bot. If it leaks, send `/revoke` to @BotFather and set the new one.
 
 ## 1. Create the Discord bot
 
@@ -87,7 +105,9 @@ All settings come from the environment. The names are listed in [`.env.example`]
 | `ECHODECK_CONTROL_KEY` | no | | Turns on the slash commands. Key with `queue:read`, `queue:add`, `queue:remove` and `playback:control` |
 | `DISCORD_COMMAND_CHANNEL_ID` | no | | If set, commands only work in this channel |
 | `DISCORD_ALLOWED_USER_IDS` | no | | If set, only these users can use commands. Ids separated by commas |
-| `COMMAND_RATE_LIMIT` | no | `5` | Commands per user every 10 seconds, 1 to 100 |
+| `TELEGRAM_BOT_TOKEN` | no | | Turns on [Telegram control](#telegram), together with the next one and `ECHODECK_CONTROL_KEY` |
+| `TELEGRAM_ALLOWED_USER_ID` | no | | The one Telegram user who may use it, as a number |
+| `COMMAND_RATE_LIMIT` | no | `5` | Commands per Discord user, or from Telegram, every 10 seconds, 1 to 100 |
 | `ECHODECK_BASE_URL` | no | `https://echodeck.avianage.in` | Must be `https://`, no path |
 | `POLL_INTERVAL_MS` | no | `2500` | 2000 to 60000. The API allows 60 requests a minute per key |
 | `EMPTY_GRACE_SECONDS` | no | `300` | How long to stay in an empty channel |

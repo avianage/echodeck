@@ -35,6 +35,8 @@ describe('config', () => {
         commandChannelId: null,
         allowedUserIds: null,
         commandRateLimit: 5,
+        telegramToken: null,
+        telegramUserId: null,
         pollIntervalMs: 2500,
         emptyGraceSeconds: 300,
         idleLeaveSeconds: 300,
@@ -61,6 +63,8 @@ describe('config', () => {
     ECHODECK_CONTROL_KEY: ['ed_short', `${KEY}x`],
     DISCORD_COMMAND_CHANNEL_ID: ['#music', '12'],
     DISCORD_ALLOWED_USER_IDS: ['alice', ',', '123456789012345678 223456789012345678'],
+    TELEGRAM_BOT_TOKEN: ['123456789', `bot123456789:${'T'.repeat(35)}`, TOKEN],
+    TELEGRAM_ALLOWED_USER_ID: ['@sam', '0', '-5', '1.5', '1,2', '9'.repeat(17)],
     COMMAND_RATE_LIMIT: ['0', '101', 'many'],
     ECHODECK_BASE_URL: [
       'http://echodeck.test',
@@ -114,6 +118,15 @@ describe('config', () => {
     assert.ok(secretsOf(config).includes(controlKey));
   });
 
+  it('reads the Telegram settings, and hides the token from the log', () => {
+    const token = `123456789:${'T'.repeat(35)}`;
+    const env = { ...ENV, TELEGRAM_BOT_TOKEN: token, TELEGRAM_ALLOWED_USER_ID: ' 4242 ' };
+    const config = loadConfig(env);
+    assert.equal(config.telegramToken, token);
+    assert.equal(config.telegramUserId, 4242);
+    assert.ok(secretsOf(config).includes(token));
+  });
+
   it('accepts the limits and a cookies file elsewhere', () => {
     const elsewhere = path.resolve('..', '..', 'secrets', 'cookies.txt');
     const config = loadConfig({
@@ -153,6 +166,13 @@ describe('extra yt-dlp arguments', () => {
 });
 
 describe('redaction', () => {
+  it('removes a Telegram token from a link', () => {
+    for (const colon of [':', '%3A', '%3a']) {
+      const line = `GET https://api.telegram.org/bot123456789${colon}${'T'.repeat(35)}/getMe`;
+      assert.equal(redact(line), 'GET https://api.telegram.org/bot[redacted]/getMe');
+    }
+  });
+
   it('removes the configured secrets and anything shaped like a key or token', () => {
     const line = `key ${KEY} token ${TOKEN} other ed_99999999_${'z'.repeat(43)} Bearer x`;
     assert.equal(

@@ -3,13 +3,18 @@
 const KEY_PATTERN = /ed_[0-9a-f]{8}_[A-Za-z0-9_-]{43}/g;
 // A Discord bot token: base64 user id, timestamp, HMAC.
 const TOKEN_PATTERN = /[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,}/g;
+// A Telegram bot token. Telegram's URLs contain it, where ":" may be escaped.
+const TELEGRAM_PATTERN = /\d{6,}(?::|%3A)[A-Za-z0-9_-]{30,}/gi;
 
 export function redact(text, secrets = []) {
   let out = String(text);
   for (const secret of secrets) {
     if (secret) out = out.split(secret).join('[redacted]');
   }
-  return out.replace(KEY_PATTERN, '[redacted]').replace(TOKEN_PATTERN, '[redacted]');
+  for (const pattern of [KEY_PATTERN, TOKEN_PATTERN, TELEGRAM_PATTERN]) {
+    out = out.replace(pattern, '[redacted]');
+  }
+  return out;
 }
 
 /** One-line description of an error: its name and message, never its stack or request. */
