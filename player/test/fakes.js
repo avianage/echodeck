@@ -140,6 +140,7 @@ export function setup({ room = {}, humans = 1, config = {} } = {}) {
   const api = new FakeRoom(room);
   const voice = new FakeVoice({ humans });
   const clock = { t: 1_000_000 };
+  const announced = [];
   const timers = [];
   /** Moves the clock on and runs the timers that came due. */
   const pass = async (ms) => {
@@ -159,10 +160,18 @@ export function setup({ room = {}, humans = 1, config = {} } = {}) {
   return {
     api,
     voice,
+    announced,
+    announce: async (text) => announced.push(text),
     clock,
     lines,
     log,
-    config: { pollIntervalMs: 2500, emptyGraceSeconds: 300, ...config },
+    config: {
+      pollIntervalMs: 2500,
+      emptyGraceSeconds: 300,
+      idleLeaveSeconds: 300,
+      controlKey: 'k',
+      ...config,
+    },
     now: () => clock.t,
     setTimer: (fn, ms) => timers.push({ at: clock.t + ms, fn }),
     pass,

@@ -121,11 +121,13 @@ export function loadConfig(env) {
     playerKey,
     controlKey, // null: no slash commands
     commandChannelId: optionalId(env, 'DISCORD_COMMAND_CHANNEL_ID'),
+    announceChannelId: optionalId(env, 'DISCORD_ANNOUNCE_CHANNEL_ID'), // null: the voice channel
     allowedUserIds: idList(env, 'DISCORD_ALLOWED_USER_IDS'),
     commandRateLimit: integer(env, 'COMMAND_RATE_LIMIT', 5, 1, 100),
     // 2000 ms minimum keeps polling (plus advances) inside the API's 60 a minute per key.
     pollIntervalMs: integer(env, 'POLL_INTERVAL_MS', 2500, 2000, 60000),
     emptyGraceSeconds: integer(env, 'EMPTY_GRACE_SECONDS', 300, 0, 86400),
+    idleLeaveSeconds: integer(env, 'IDLE_LEAVE_SECONDS', 300, 60, 86400),
     ytdlpPath: (env.YTDLP_PATH ?? '').trim() || 'yt-dlp',
     ffmpegPath: (env.FFMPEG_PATH ?? '').trim() || 'ffmpeg',
     cookiesFile,
