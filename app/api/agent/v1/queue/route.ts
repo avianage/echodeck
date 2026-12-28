@@ -5,32 +5,29 @@ import { requireApiKey } from '@/app/lib/apiKey';
 import type { AgentQueueItem, AgentQueueResponse } from '@/app/lib/agentSchemas';
 import { writeAgentAudit } from '@/app/lib/agentAudit';
 import { AGENT_TRACK_SELECT, resolveQueryFromBody, toAgentTrack } from '@/app/lib/agentTracks';
-import { bumpStateVersion, clearQueue, isShuffled, lockRoom } from '@/app/lib/roomState';
+import { PLAY_ORDER } from '@/app/lib/playOrder';
+import { bumpStateVersion, clearQueue, lockRoom } from '@/app/lib/roomState';
 import { logger } from '@/lib/logger';
 
 const MAX_QUEUE_LENGTH = parseInt(process.env.MAX_QUEUE_LENGTH || '200', 10);
 
-// GET /api/agent/v1/queue — unplayed tracks in the key's own room, in play order
-// unless shuffle is on.
+// GET /api/agent/v1/queue — unplayed tracks in the key's own room, in play order.
 export async function GET(req: NextRequest) {
   try {
     const auth = await requireApiKey(req, 'queue:read');
     if (auth instanceof NextResponse) return auth;
 
-    const [shuffle, streams] = await Promise.all([
-      isShuffled(prismaClient, auth.userId),
-      prismaClient.stream.findMany({
-        where: { userId: auth.userId, played: false },
-        orderBy: [{ upvotes: { _count: 'desc' } }, { createdAt: 'asc' }],
-        select: { ...AGENT_TRACK_SELECT, _count: { select: { upvotes: true } } },
-      }),
-    ]);
+    const streams = await prismaClient.stream.findMany({
+      where: { userId: auth.userId, played: false },
+      orderBy: PLAY_ORDER,
+      select: { ...AGENT_TRACK_SELECT, _count: { select: { upvotes: true } } },
+    });
 
     const queue: AgentQueueItem[] = streams.map((s) => ({
       ...toAgentTrack(s),
       upvotes: s._count.upvotes,
     }));
-    const body: AgentQueueResponse = { queue, shuffle };
+    const body: AgentQueueResponse = { queue };
     return NextResponse.json(body);
   } catch (err) {
     logger.error({ err }, 'Agent queue list failed');

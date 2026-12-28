@@ -1,5 +1,4 @@
-// Clears a queue nobody has come back to, and turns shuffle off. The time of the last activity is kept
-// in a small file, so a restart or an update doesn't start the wait again.
+// Clears a queue nobody has come back to. The time of the last activity is kept in a small file, so a restart or an update doesn't start the wait again.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -89,8 +88,6 @@ export function createQueueExpiry({ player, voice, control, config, log, now = D
     }
     if (now() - lastActivity < hours * HOUR_MS) return;
     try {
-      // First, because once the queue is empty there is no reason to try again.
-      if (player.state.shuffle) await control.shuffle(false);
       const removed = await control.clear(); // never the current song
       reported = null;
       touch();

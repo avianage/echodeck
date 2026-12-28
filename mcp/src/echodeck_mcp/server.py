@@ -71,7 +71,6 @@ def _player(state: dict[str, Any]) -> dict[str, Any]:
         "now_playing": _track(current) if current else None,
         "is_paused": state["isPaused"],
         "queue_length": state["queueLength"],
-        "shuffle": state.get("shuffle", False),
     }
 
 
@@ -133,8 +132,8 @@ def build_server(config: Config, transport: httpx.AsyncBaseTransport | None = No
                 At most 200 characters. Playlist and album links are not supported.
 
         Returns the added song and its position in the queue (1 = next to play), or the reason
-        it could not be added. position is null if shuffle is on, because the next song is
-        then picked at random, or if it could not be looked up; the song was still added.
+        it could not be added. position is null if it could not be looked up; the song was
+        still added.
         """
         body = await api.request("POST", "/queue", {"query": _check_query(query)})
         added = _track(body["stream"])
@@ -142,7 +141,7 @@ def build_server(config: Config, transport: httpx.AsyncBaseTransport | None = No
         try:
             body = await api.request("GET", "/queue")
             ids = [track["id"] for track in body["queue"]]
-            if not body.get("shuffle") and added["id"] in ids:
+            if added["id"] in ids:
                 position = ids.index(added["id"]) + 1
         except Exception as err:  # the song is in the queue, so this must not look like a failure
             logger.warning("queue position lookup failed: %s", type(err).__name__)
@@ -150,21 +149,17 @@ def build_server(config: Config, transport: httpx.AsyncBaseTransport | None = No
 
     @tool(READ)
     async def queue_list() -> Result:
-        """List the songs waiting to play. Shows the first 20.
-
-        They are in play order, unless shuffle is true: then the next song is picked at random,
-        so don't tell the user what plays next.
+        """List the songs waiting to play, in play order. Shows the first 20.
 
         The song playing right now is not in this list; use now_playing for that. Each song has
         an id, which queue_remove needs. total counts every waiting song, including any not shown.
         """
         body = await api.request("GET", "/queue")
-        queue, shuffle = body["queue"], body.get("shuffle", False)
+        queue = body["queue"]
         shown = [
-            {**({} if shuffle else {"position": i}), **_track(track)}
-            for i, track in enumerate(queue[:QUEUE_LIST_LIMIT], 1)
+            {"position": i, **_track(track)} for i, track in enumerate(queue[:QUEUE_LIST_LIMIT], 1)
         ]
-        return {"total": len(queue), "shuffle": shuffle, "songs": shown}
+        return {"total": len(queue), "songs": shown}
 
     @tool(READ)
     async def now_playing() -> Result:
@@ -249,17 +244,18 @@ def build_server(config: Config, transport: httpx.AsyncBaseTransport | None = No
         """Resume the paused song. Does nothing if it is already playing."""
         return _player(await api.request("POST", "/playback", {"action": "resume"}))
 
-    @tool(SET)
-    async def echo_shuffle(enabled: bool) -> Result:
-        """Turn shuffle on or off. It stays that way until changed.
+    @tool(ADD)
+    async def echo_shuffle() -> Result:
+        """Put the waiting songs in a new random order. The current song keeps playing.
 
-        While it is on, the next song is picked at random from the queue and votes are ignored.
+        Each call gives a different order, so call this once per request. Songs with upvotes
+        still play first. There is no shuffle mode to turn on or off.
 
-        Args:
-            enabled: true to play in random order, false to play in queue order.
+        Returns how many songs were shuffled, and the first 10 in their new order.
         """
-        body = await api.request("POST", "/shuffle", {"enabled": enabled})
-        return {"shuffle": body["shuffle"]}
+        body = await api.request("POST", "/shuffle", {})
+        first = [{"position": i, **_track(track)} for i, track in enumerate(body["next"], 1)]
+        return {"shuffled": body["shuffled"], "next": first}
 
     return server
 

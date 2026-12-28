@@ -3,24 +3,23 @@ import { getServerSession } from 'next-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { authOptions } from '@/app/lib/auth';
-import { prismaClient } from '@/app/lib/db';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
 import { isRateLimited } from '@/app/lib/rateLimit';
-import { setShuffle } from '@/app/lib/roomState';
+import { shuffleQueue } from '@/app/lib/roomState';
 import { logger } from '@/lib/logger';
 
-const ShuffleSchema = z.object({ creatorId: z.string().min(1), enabled: z.boolean() });
+const ShuffleSchema = z.object({ creatorId: z.string().min(1) });
 
-// PATCH /api/streams/shuffle — { creatorId, enabled }: whoever may skip in a
-// room may also change its shuffle setting.
-export async function PATCH(req: NextRequest) {
+// POST /api/streams/shuffle — { creatorId }: put the room's waiting tracks in a
+// new random order. For the owner and moderators, also in a jam.
+export async function POST(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
     const userId = session?.user?.id;
     if (!userId) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
 
-    if (isRateLimited(`shuffle:${userId}`, 20, 60 * 1000)) {
+    if (isRateLimited(`shuffle:${userId}`, 1, 2000)) {
       return NextResponse.json({ message: 'Too many requests' }, { status: 429 });
     }
 
@@ -28,22 +27,17 @@ export async function PATCH(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ message: 'Invalid request body' }, { status: 400 });
     }
-    const { creatorId, enabled } = parsed.data;
+    const { creatorId } = parsed.data;
 
-    const [role, room] = await Promise.all([
-      getStreamRole(userId, creatorId), // BANNED if banned or timed out
-      prismaClient.currentStream.findUnique({
-        where: { userId: creatorId },
-        select: { mode: true },
-      }),
-    ]);
-    if (!hasPermission(role, 'playback:skip', room?.mode === 'JAM' ? 'JAM' : 'BROADCAST')) {
+    const role = await getStreamRole(userId, creatorId); // BANNED if banned or timed out
+    if (!hasPermission(role, 'queue:shuffle')) {
       return NextResponse.json({ message: 'Unauthorized' }, { status: 403 });
     }
 
-    return NextResponse.json({ shuffle: await setShuffle({ userId: creatorId, enabled }) });
+    const queue = await shuffleQueue({ userId: creatorId });
+    return NextResponse.json({ shuffled: queue.length });
   } catch (err) {
-    logger.error({ err }, 'Changing shuffle failed');
-    return NextResponse.json({ message: 'Failed to change shuffle' }, { status: 500 });
+    logger.error({ err }, 'Shuffling the queue failed');
+    return NextResponse.json({ message: 'Failed to shuffle the queue' }, { status: 500 });
   }
 }

@@ -153,7 +153,7 @@ const alreadyAcknowledged = () =>
   Object.assign(new Error('Interaction has already been acknowledged.'), { code: 40060 });
 
 const STATUS = {
-  room: { title: 'Title cur', isPaused: false, shuffle: false, queueLength: 2, upToDate: true },
+  room: { title: 'Title cur', isPaused: false, queueLength: 2, upToDate: true },
   voice: { channelName: 'Music', connected: true, humans: 3 },
   uptimeSeconds: 100_000,
 };
@@ -388,25 +388,31 @@ describe('commands', () => {
     });
   }
 
-  it('/shuffle sets it, or switches it without a mode', async () => {
-    const answers = [true, false, true].map((shuffle) => json(200, { shuffle }));
-    const { run, requests } = setup({ responses: answers });
-    assert.equal((await run('shuffle', { mode: 'on' })).content, 'Sam: Shuffle on.');
-    assert.equal((await run('shuffle', { mode: 'off' })).content, 'Sam: Shuffle off.');
+  it('/shuffle gives the new order, and /remove then uses that', async () => {
+    const order = ['c', 'a', 'f', 'b', 'e', 'd'].map((id) => song(id));
+    const { run, requests } = setup({
+      responses: [
+        json(200, { queue: ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => song(id)) }),
+        json(200, { shuffled: 6, next: order }),
+        json(200, { queue: order }),
+        new Response(null, { status: 204 }),
+      ],
+    });
+    await run('queue');
     const seen = await run('shuffle');
-    assert.deepEqual([seen.content, seen.ephemeral], ['Sam: Shuffle on.', false]);
-    assert.deepEqual(
-      requests.map(({ call, body }) => [call, body]),
-      [{ enabled: true }, { enabled: false }, {}].map((body) => ['POST /shuffle', body]),
+    assert.equal(
+      seen.content,
+      'Sam: Shuffled 6 songs. Next up:\n1. `Title c`\n2. `Title a`\n3. `Title f`\n4. `Title b`\n5. `Title e`',
     );
+    assert.equal(seen.ephemeral, false);
+    assert.deepEqual([requests[1].call, requests[1].body], ['POST /shuffle', {}]);
+    await run('remove', { position: 1 });
+    assert.equal(requests.at(-1).call, 'DELETE /queue/c');
   });
 
-  it('/queue says when its order is not the play order', async () => {
-    const { run } = setup({ responses: [json(200, { queue: [song('a')], shuffle: true })] });
-    assert.equal(
-      (await run('queue')).content,
-      '1 song in the queue:\n1. `Title a`\nShuffle is on, so they play in random order, not this one.',
-    );
+  it('/shuffle says when there is nothing to shuffle', async () => {
+    const { run } = setup({ responses: [json(200, { shuffled: 0, next: [] })] });
+    assert.equal((await run('shuffle')).content, 'Sam: The queue is empty.');
   });
 
   it('/remove finds the position in the current queue', async () => {
@@ -597,7 +603,6 @@ describe('/status', () => {
     assert.deepEqual(await text(STATUS), [
       'Now playing: `Title cur`',
       'Queue: 2 songs',
-      'Shuffle: off',
       "Voice channel: I'm in Music, with 3 people there",
       'Uptime: 1d 3h 46m',
     ]);
@@ -612,7 +617,6 @@ describe('/status', () => {
     assert.deepEqual(lines, [
       'Paused: `Title cur`',
       'Queue: 1 song',
-      'Shuffle: off',
       "Voice channel: I'm not in Music \\*VIP\\*, with 1 person there",
       'Uptime: 42s',
     ]);
@@ -778,7 +782,7 @@ describe('answering', () => {
     skip: () => [json(200, state)],
     pause: () => [json(200, state)],
     resume: () => [json(200, state)],
-    shuffle: () => [json(200, { shuffle: true })],
+    shuffle: () => [json(200, { shuffled: 1, next: [song('a')] })],
     remove: () => [json(200, { queue: [song('a')] }), new Response(null, { status: 204 })],
     clear: () => [json(200, { removed: 1 })],
     stop: () => [json(200, state)],

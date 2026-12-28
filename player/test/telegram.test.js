@@ -92,7 +92,7 @@ function setup(t, { echodeck = [], current = song('cur'), config = {}, backlog =
       adopt: async (...args) => adopted.push(args),
     },
     status: async () => ({
-      room: { title: 'Title cur', isPaused: true, shuffle: true, queueLength: 2, upToDate: true },
+      room: { title: 'Title cur', isPaused: true, queueLength: 2, upToDate: true },
       voice: { channelName: 'Music *VIP*', connected: false, humans: 1 },
       uptimeSeconds: 42,
     }),
@@ -279,17 +279,12 @@ describe('Telegram: commands', () => {
     ],
     ['/pause', [json(200, state)], [['POST /playback', { action: 'pause' }]], 'Paused.'],
     ['/resume', [json(200, state)], [['POST /playback', { action: 'resume' }]], 'Resumed.'],
-    ...[
-      ['/shuffle', {}, true],
-      ['/shuffle ON', { enabled: true }, true],
-      ['/shuffle off', { enabled: false }, false],
-    ].map(([text, body, shuffle]) => [
-      text,
-      [json(200, { shuffle })],
-      [['POST /shuffle', body]],
-      `Shuffle ${shuffle ? 'on' : 'off'}.`,
-    ]),
-    ['/shuffle constructor', [], [], 'Use it like this: /shuffle [on|off]'],
+    [
+      '/shuffle',
+      [json(200, { shuffled: 2, next: [song('b'), song('a')] })],
+      [['POST /shuffle', {}]],
+      'Shuffled 2 songs. Next up:\n1. "Title b"\n2. "Title a"',
+    ],
     [
       '/remove 2',
       [json(200, { queue: [song('a'), song('b')] }), noContent()],
@@ -307,7 +302,7 @@ describe('Telegram: commands', () => {
       '/status',
       [],
       [],
-      'Paused: "Title cur"\nQueue: 2 songs\nShuffle: on\nVoice channel: I\'m not in Music *VIP*, with 1 person there\nUptime: 42s',
+      'Paused: "Title cur"\nQueue: 2 songs\nVoice channel: I\'m not in Music *VIP*, with 1 person there\nUptime: 42s',
     ],
     ['/PAUSE@EchoBot', [json(200, state)], [['POST /playback', { action: 'pause' }]], 'Paused.'],
   ];

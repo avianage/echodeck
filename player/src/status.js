@@ -18,7 +18,6 @@ export async function getStatus({ player, voice, channelName, startedAt, now = D
     room: room && {
       title: room.current ? cleanTitle(room.current.title) || 'Untitled' : null,
       isPaused: Boolean(room.current && room.isPaused),
-      shuffle: room.shuffle === true, // an older EchoDeck doesn't send it
       queueLength: room.queueLength,
       upToDate: player.apiFailures === 0,
     },

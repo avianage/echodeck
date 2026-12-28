@@ -4,6 +4,7 @@ import { prismaClient } from '@/app/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { authOptions } from '@/app/lib/auth';
+import { PLAY_ORDER } from '@/app/lib/playOrder';
 import { resolveMixedTrackLines } from '@/app/lib/playlistResolve';
 
 interface SessionUser {
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest) {
 
   const queuedTracks = await prismaClient.stream.findMany({
     where: { userId, played: false },
-    orderBy: { createdAt: 'asc' },
+    orderBy: PLAY_ORDER,
   });
 
   if (queuedTracks.length === 0) {

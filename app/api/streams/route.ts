@@ -7,6 +7,7 @@ const youtubesearchapi = require('youtube-search-api');
 import { YT_REGEX, SPOTIFY_TRACK_REGEX } from '@/app/lib/utils';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
+import { PLAY_ORDER } from '@/app/lib/playOrder';
 import { getSpotifyTrack } from '@/app/lib/playlistResolve';
 import { isRateLimited } from '@/app/lib/rateLimit';
 import { getStreamRole } from '@/app/lib/getSessionRole';
@@ -470,16 +471,7 @@ export async function GET(req: NextRequest) {
           userId: creatorId,
           played: false,
         },
-        orderBy: [
-          {
-            upvotes: {
-              _count: 'desc',
-            },
-          },
-          {
-            createdAt: 'asc',
-          },
-        ],
+        orderBy: PLAY_ORDER,
         include: {
           _count: {
             select: {

@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
       skipped.queueFull = wanted.length - adding.length;
 
       if (adding.length > 0) {
-        // The queue plays in createdAt order, and rows inserted together would
+        // Tracks added since the last shuffle play in createdAt order, and rows inserted together would
         // share one time. Space them out, after everything already queued.
         const first = Math.max(Date.now(), ...queued.map((t) => t.createdAt.getTime() + 1));
         await tx.stream.createMany({

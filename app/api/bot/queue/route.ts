@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prismaClient } from '@/app/lib/db';
+import { PLAY_ORDER } from '@/app/lib/playOrder';
 import { logger } from '@/lib/logger';
 
 const MAX_QUEUE_RETURNED = 10;
@@ -27,7 +28,7 @@ export async function GET(req: NextRequest) {
 
     const queue = await prismaClient.stream.findMany({
       where: { userId: user.id, played: false },
-      orderBy: [{ upvotes: { _count: 'desc' } }, { createdAt: 'asc' }],
+      orderBy: PLAY_ORDER,
       take: MAX_QUEUE_RETURNED,
       select: {
         title: true,

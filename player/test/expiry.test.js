@@ -27,11 +27,6 @@ async function make(t, options = {}) {
   const clears = []; // when each clear was asked for
   const failures = [];
   const control = {
-    async shuffle(enabled) {
-      if (failures.length) throw failures.shift();
-      env.api.change((fake) => (fake.shuffle = enabled));
-      return enabled;
-    },
     async clear() {
       clears.push(env.clock.t);
       if (failures.length) throw failures.shift();
@@ -88,16 +83,6 @@ describe('queue expiry', () => {
     assert.deepEqual(told, ['info Queue cleared after 72 hours of inactivity; songs removed: 2']);
     await env.wait(200 * HOUR);
     assert.equal(env.clears.length, 1);
-  });
-
-  it('turns shuffle off as well, trying again if that fails', async (t) => {
-    const env = await make(t);
-    env.api.change((room) => (room.shuffle = true));
-    env.failures.push(httpError(500));
-    await env.wait(72 * HOUR);
-    assert.deepEqual([env.api.shuffle, env.api.queue.length], [true, 2]);
-    await env.wait(HOUR);
-    assert.deepEqual([env.api.shuffle, env.api.queue.length], [false, 0]);
   });
 
   it('checks once an hour', async (t) => {

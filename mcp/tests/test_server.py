@@ -131,20 +131,17 @@ def test_queue_add_still_succeeds_when_the_position_is_unknown(lookup):
     assert api.sent.count("POST /queue") == 1
 
 
-def test_no_positions_while_shuffled():
-    body = {"queue": [track("a"), track("new")], "shuffle": True}
-    api = Api({"POST /queue": (201, {"stream": track("new")}), "GET /queue": (200, body)})
-    assert api.call("queue_add", query="x")["position"] is None
-    result = api.call("queue_list")
-    assert result["shuffle"] is True
-    assert result["songs"][0] == {"id": "a", "title": "One More Time", "url": WATCH}
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_echo_shuffle(enabled):
-    api = Api({"POST /shuffle": (200, {"shuffle": enabled})})
-    assert api.call("echo_shuffle", enabled=enabled) == {"shuffle": enabled}
-    assert body_of(api.requests[0]) == {"enabled": enabled}
+def test_echo_shuffle():
+    answer = {"shuffled": 12, "next": [track("b"), track("a")]}
+    api = Api({"POST /shuffle": (200, answer)})
+    assert api.call("echo_shuffle") == {
+        "shuffled": 12,
+        "next": [
+            {"position": 1, "id": "b", "title": "One More Time", "url": WATCH},
+            {"position": 2, "id": "a", "title": "One More Time", "url": WATCH},
+        ],
+    }
+    assert body_of(api.requests[0]) == {}
 
 
 def test_queue_list_shows_20_and_the_total():
@@ -270,7 +267,7 @@ CALLS = {
     "queue_remove": ("DELETE /queue/t1", {"id": "t1"}),
     "pause": ("POST /playback", {}),
     "resume": ("POST /playback", {}),
-    "echo_shuffle": ("POST /shuffle", {"enabled": True}),
+    "echo_shuffle": ("POST /shuffle", {}),
 }
 CHANGES = {"queue_add", "skip", "queue_remove", "pause", "resume", "echo_shuffle"}
 
@@ -541,6 +538,5 @@ def test_stdio_session_lists_the_tools_and_answers():
         "music_search": ["query"],
         "queue_add": ["query"],
         "queue_remove": ["id"],
-        "echo_shuffle": ["enabled"],
     }
     assert answer.startswith("Error: ")

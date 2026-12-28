@@ -1,31 +1,42 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { QueueSection } from '@/app/components/QueueSection';
 
+const video = (id: string) => ({
+  id,
+  type: 'Youtube',
+  url: '',
+  extractedId: '',
+  title: `Title ${id}`,
+  smallImg: '',
+  bigImg: '',
+  active: '',
+  userId: 'u1',
+  addedById: 'u1',
+  upvotes: 0,
+  haveUpvoted: false,
+  playedTs: null,
+});
 const props = {
-  queue: [],
+  queue: [video('b'), video('a')],
   currentUserId: 'u1',
   creatorId: 'u1',
   onVote: jest.fn(),
   onRemove: jest.fn(),
 };
 
-it('lets whoever may shuffle switch it to the other setting', async () => {
-  const onShuffleChange = jest.fn().mockResolvedValue(undefined);
-  const { rerender } = render(
-    <QueueSection {...props} shuffle={false} canShuffle onShuffleChange={onShuffleChange} />,
-  );
-  expect(screen.queryByText(/random order/)).toBeNull();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Shuffle' })));
-  expect(onShuffleChange).toHaveBeenLastCalledWith(true);
-
-  rerender(<QueueSection {...props} shuffle canShuffle onShuffleChange={onShuffleChange} />);
-  expect(screen.getByRole('button', { name: 'Shuffle' })).toHaveAttribute('aria-pressed', 'true');
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Shuffle' })));
-  expect(onShuffleChange).toHaveBeenLastCalledWith(false);
+it('can be shuffled again and again', () => {
+  const onShuffle = jest.fn();
+  render(<QueueSection {...props} canShuffle onShuffle={onShuffle} />);
+  const button = screen.getByRole('button', { name: 'Shuffle' });
+  expect(button).toHaveAttribute('title', expect.stringMatching(/Upvoted songs still play first/));
+  for (let i = 0; i < 3; i++) fireEvent.click(button);
+  expect(onShuffle).toHaveBeenCalledTimes(3);
+  expect(button).toBeEnabled();
 });
 
-it('tells everyone else that the order is random, without a button', () => {
-  render(<QueueSection {...props} shuffle canShuffle={false} onShuffleChange={jest.fn()} />);
-  expect(screen.getByText(/songs play in random order/)).toBeInTheDocument();
+it('numbers the songs in the order given, and has no button for everyone else', () => {
+  render(<QueueSection {...props} canShuffle={false} onShuffle={jest.fn()} />);
   expect(screen.queryByRole('button', { name: 'Shuffle' })).toBeNull();
+  const text = document.body.textContent!;
+  expect(text).toMatch(/1Title b.*2Title a/);
 });

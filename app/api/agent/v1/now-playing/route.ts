@@ -7,7 +7,7 @@ import { AGENT_TRACK_SELECT, toAgentTrack } from '@/app/lib/agentTracks';
 import { logger } from '@/lib/logger';
 
 // GET /api/agent/v1/now-playing — the current track in the key's own room, or
-// nowPlaying: null, and whether shuffle is on. An idle room is a normal state, so it isn't a 404.
+// nowPlaying: null. An idle room is a normal state, so it isn't a 404.
 export async function GET(req: NextRequest) {
   try {
     const auth = await requireApiKey(req, 'queue:read');
@@ -17,7 +17,6 @@ export async function GET(req: NextRequest) {
       where: { userId: auth.userId },
       select: {
         isPaused: true,
-        shuffle: true,
         currentTime: true,
         updatedAt: true,
         stream: { select: AGENT_TRACK_SELECT },
@@ -33,7 +32,6 @@ export async function GET(req: NextRequest) {
             updatedAt: current.updatedAt.toISOString(),
           }
         : null,
-      shuffle: current?.shuffle ?? false,
     };
     return NextResponse.json(body);
   } catch (err) {

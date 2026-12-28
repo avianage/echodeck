@@ -55,17 +55,14 @@ export const AgentQueueItemSchema = AgentTrackSchema.extend({
   upvotes: z.number().int(),
 });
 
-const ShuffleSchema = z
-  .boolean()
-  .describe('Whether the queue plays in random order, ignoring upvotes');
+const AgentNextTrackSchema = z.object({
+  id: z.string(),
+  extractedId: z.string(),
+  title: z.string(),
+});
 
 export const AgentQueueResponseSchema = z.object({
-  queue: z
-    .array(AgentQueueItemSchema)
-    .describe(
-      'In play order, unless shuffle is on: then the order says nothing about what is next',
-    ),
-  shuffle: ShuffleSchema,
+  queue: z.array(AgentQueueItemSchema).describe('In play order'),
 });
 
 export const AgentAddResponseSchema = z.object({ stream: AgentQueueItemSchema });
@@ -81,7 +78,6 @@ export const AgentNowPlayingResponseSchema = z.object({
   })
     .nullable()
     .describe('null when nothing is playing'),
-  shuffle: ShuffleSchema,
 });
 
 // Strict bodies: a misspelt guard field must fail, not turn into an unguarded skip.
@@ -97,13 +93,13 @@ export const AgentSkipSchema = z
 
 export const AgentPlaybackSchema = z.object({ action: z.enum(['pause', 'resume']) }).strict();
 
-export const AgentShuffleSchema = z
-  .object({
-    enabled: z.boolean().optional().describe('Leave out to switch to the other setting'),
-  })
-  .strict();
+/** /shuffle takes no options either; it used to take a setting, which would now be a mistake. */
+export const AgentShuffleSchema = z.object({}).strict();
 
-export const AgentShuffleResponseSchema = z.object({ shuffle: ShuffleSchema });
+export const AgentShuffleResponseSchema = z.object({
+  shuffled: z.number().int().describe('Waiting tracks, not counting the current one'),
+  next: z.array(AgentNextTrackSchema).describe('The first 10 in the new play order'),
+});
 
 /** /stop takes no options; anything in the body is a mistake. */
 export const AgentStopSchema = z.object({}).strict();
@@ -122,19 +118,16 @@ export const AgentPlayerStateSchema = z.object({
   version: z
     .number()
     .int()
-    .describe('Changes with the track, pause state, shuffle or queue. Compare for equality only'),
+    .describe('Changes with the track, pause state or queue. Compare for equality only'),
   current: AgentTrackSchema.omit({ url: true })
     .extend({ id: z.string() })
     .nullable()
     .describe('null when nothing is playing'),
   isPaused: z.boolean(),
-  shuffle: ShuffleSchema,
   queueLength: z.number().int().describe('Unplayed tracks, including any blocked since queueing'),
   next: z
-    .array(z.object({ id: z.string(), extractedId: z.string(), title: z.string() }))
-    .describe(
-      'Up to 5 playable tracks in play order, or only the next one while shuffle is on. Can change with the queue',
-    ),
+    .array(AgentNextTrackSchema)
+    .describe('Up to 5 playable tracks in play order. Can change with the queue'),
 });
 
 export const AgentStopResponseSchema = AgentPlayerStateSchema.extend({

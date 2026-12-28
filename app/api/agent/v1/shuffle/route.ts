@@ -3,11 +3,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { AgentShuffleSchema, type AgentShuffleResponse } from '@/app/lib/agentSchemas';
 import { readBody } from '@/app/lib/agentTracks';
 import { requireApiKey } from '@/app/lib/apiKey';
-import { setShuffle } from '@/app/lib/roomState';
+import { shuffleQueue } from '@/app/lib/roomState';
 import { logger } from '@/lib/logger';
 
-// POST /api/agent/v1/shuffle — { enabled? }: turn shuffle on or off in the key's
-// own room, or toggle it. It stays that way until changed.
+const TRACKS_SHOWN = 10;
+
+// POST /api/agent/v1/shuffle — put the waiting tracks of the key's own room in a
+// new random order. Each call gives another one. The current track plays on.
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireApiKey(req, 'playback:control');
@@ -17,11 +19,14 @@ export async function POST(req: NextRequest) {
     const body = await readBody(req, AgentShuffleSchema);
     if (body instanceof NextResponse) return body;
 
-    const shuffle = await setShuffle({ userId, keyId, enabled: body.enabled });
-    const response: AgentShuffleResponse = { shuffle };
+    const queue = await shuffleQueue({ userId, keyId });
+    const response: AgentShuffleResponse = {
+      shuffled: queue.length,
+      next: queue.slice(0, TRACKS_SHOWN),
+    };
     return NextResponse.json(response);
   } catch (err) {
     logger.error({ err }, 'Agent shuffle failed');
-    return NextResponse.json({ message: 'Failed to change shuffle' }, { status: 500 });
+    return NextResponse.json({ message: 'Failed to shuffle the queue' }, { status: 500 });
   }
 }

@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { GET as listQueue, POST as addToQueue } from '@/app/api/agent/v1/queue/route';
 import { GET as nowPlaying } from '@/app/api/agent/v1/now-playing/route';
 import { POST as resolve } from '@/app/api/agent/v1/resolve/route';
+import { PLAY_ORDER } from '@/app/lib/playOrder';
 import { generateApiKey } from '@/app/lib/apiKeyCrypto';
 import { prismaClient } from '@/app/lib/db';
 import { resolveMixedTrackLines } from '@/app/lib/playlistResolve';
@@ -212,7 +213,7 @@ describe('GET /queue', () => {
     expect(db.stream.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { userId: ROOM, played: false },
-        orderBy: [{ upvotes: { _count: 'desc' } }, { createdAt: 'asc' }],
+        orderBy: PLAY_ORDER,
       }),
     );
     expect(await res.json()).toEqual({
@@ -220,7 +221,6 @@ describe('GET /queue', () => {
         { ...TRACK, id: 'b', upvotes: 3 },
         { ...TRACK, id: 'a', upvotes: 0 },
       ],
-      shuffle: false,
     });
   });
 });
@@ -290,7 +290,7 @@ describe('GET /now-playing', () => {
   it('returns null when nothing is playing', async () => {
     const res = await nowPlaying(request('now-playing'));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ nowPlaying: null, shuffle: false });
+    expect(await res.json()).toEqual({ nowPlaying: null });
   });
 
   it('returns the current track', async () => {
@@ -312,7 +312,6 @@ describe('GET /now-playing', () => {
         currentTime: 12,
         updatedAt: updatedAt.toISOString(),
       },
-      shuffle: false,
     });
   });
 });

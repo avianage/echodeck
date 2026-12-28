@@ -542,7 +542,6 @@ describe('POST /stop', () => {
       version: 11,
       current: null,
       isPaused: false,
-      shuffle: false,
       queueLength: 0,
       next: [],
       removed: 2,

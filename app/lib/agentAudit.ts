@@ -9,7 +9,7 @@ export type AgentAction =
   | 'stop'
   | 'playback:pause'
   | 'playback:resume'
-  | 'shuffle:set'
+  | 'queue:shuffle'
   | 'player:advance';
 
 export interface AgentAuditEntry {

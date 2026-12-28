@@ -36,6 +36,7 @@ import { useDebounce } from '@/app/lib/useDebounce';
 import { PlayerSection } from './PlayerSection';
 import { SearchBar } from './SearchBar';
 import { QueueSection } from './QueueSection';
+import { comparePlayOrder } from '@/app/lib/playOrder';
 import { ActivityLog } from './ActivityLog';
 import { PlaylistModal } from './PlaylistModal';
 import { ManualPlaylistPasteModal } from './ManualPlaylistPasteModal';
@@ -96,6 +97,8 @@ interface Video {
   upvotes: number;
   haveUpvoted: boolean;
   playedTs: string | null;
+  position: number | null;
+  createdAt: string;
 }
 
 interface StreamEvent {
@@ -182,7 +185,6 @@ export default function StreamView({
     setDraftGenre(streamGenre);
   }, [streamGenre]);
   const [sessionMode, setSessionMode] = useState<'BROADCAST' | 'JAM'>('BROADCAST');
-  const [shuffle, setShuffle] = useState(false);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [isSavingMetadata, setIsSavingMetadata] = useState(false);
    const lastRefreshRef = useRef<number>(0);
@@ -261,21 +263,13 @@ export default function StreamView({
         }
 
         const json = await res.json();
-        setQueue(
-          (json.streams ?? []).sort((a: any, b: any) => {
-            if (a.upvotes !== b.upvotes) {
-              return b.upvotes - a.upvotes;
-            }
-            return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-          }),
-        );
+        setQueue(json.streams ?? []); // already in play order
         setCurrentUserId(json.currentUserId);
         setCreator(json.creator);
         setAccessStatus(json.accessStatus);
         setStreamRole(json.streamRole || 'MEMBER');
         setRestriction(json.restriction);
         setSessionMode(json.activeStream?.mode === 'JAM' ? 'JAM' : 'BROADCAST');
-        setShuffle(json.activeStream?.shuffle ?? false);
 
         if (!json.activeStream?.stream) {
           if (json.creator?.isPublic !== undefined) {
@@ -683,8 +677,8 @@ export default function StreamView({
             refreshStreams();
             return;
           }
-          if (data.type === 'shuffle_changed') {
-            setShuffle(data.shuffle);
+          if (data.type === 'queue_shuffled') {
+            refreshStreams();
             return;
           }
           if (data.type === 'chat' || data.type === 'chat_deleted') {
@@ -813,13 +807,12 @@ export default function StreamView({
   // Pre-warm the server-side resolve cache for the next queued track so the
   // transition is near-instant instead of waiting on a fresh yt-dlp spawn.
   useEffect(() => {
-    if (shuffle) return; // the next track isn't known yet
     const nextVideo = queue[0];
     if (!nextVideo?.extractedId || nextVideo.extractedId === currentVideo?.extractedId) return;
     fetch(`/api/streams/resolve?videoId=${encodeURIComponent(nextVideo.extractedId)}&format=video`, {
       credentials: 'include',
     }).catch(() => {});
-  }, [queue, shuffle, currentVideo?.extractedId]);
+  }, [queue, currentVideo?.extractedId]);
 
   useEffect(() => {
     if (
@@ -1079,7 +1072,7 @@ export default function StreamView({
               }
             : video,
         )
-        .sort((a, b) => b.upvotes - a.upvotes),
+        .sort(comparePlayOrder),
     );
 
     try {
@@ -1138,20 +1131,22 @@ export default function StreamView({
     }
   };
 
-  const changeShuffle = async (enabled: boolean) => {
+  const shuffleQueue = async () => {
     try {
       const res = await fetch('/api/streams/shuffle', {
-        method: 'PATCH',
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ creatorId, enabled }),
+        body: JSON.stringify({ creatorId }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message);
-      setShuffle(data.shuffle);
-      toast.success(data.shuffle ? 'Shuffle on' : 'Shuffle off');
+      if (res.status === 429) {
+        toast.info('Wait 2 seconds between shuffles', { toastId: 'shuffle-wait' });
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await refreshStreams();
     } catch (err) {
-      console.error('Changing shuffle failed:', err);
-      toast.error('Failed to change shuffle');
+      console.error('Shuffling the queue failed:', err);
+      toast.error('Failed to shuffle the queue', { toastId: 'shuffle-failed' });
     }
   };
 
@@ -1359,7 +1354,7 @@ export default function StreamView({
   const isJamMember =
     isPartyViewer && sessionMode === 'JAM' && streamRole !== 'BANNED' && streamRole !== 'GUEST';
   const canControlPlayback = !isPartyViewer || isJamMember;
-  const canShuffle = hasPermission(streamRole as StreamRole, 'playback:skip', sessionMode);
+  const canShuffle = hasPermission(streamRole as StreamRole, 'queue:shuffle');
 
   return (
     <div className="flex min-h-screen flex-col bg-gray-950 px-3 sm:px-6 md:px-12 lg:px-20 pt-4 md:pt-6 pb-safe text-white overflow-x-hidden">
@@ -1744,9 +1739,8 @@ export default function StreamView({
                 currentUserId={currentUserId}
                 creatorId={creatorId}
                 canPlayNow={canControlPlayback}
-                shuffle={shuffle}
                 canShuffle={canShuffle}
-                onShuffleChange={changeShuffle}
+                onShuffle={shuffleQueue}
                 onVote={handleVote}
                 onRemove={handleRemove}
                 onPlayNow={(id) => playNext(id)}
