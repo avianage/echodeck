@@ -157,7 +157,7 @@ A key's scopes are fixed: to change them, create a new key and revoke the old on
 
 **Playlists:** `POST /queue/playlist` with `{ "url": "https://..." }` takes a YouTube or Spotify playlist link and adds its first tracks, as many as fit in the queue. It skips blocked videos and ones already waiting, and reports counts for each. Tracks past the per-request limit are left out. It can take up to about 20 seconds, so give the client a longer timeout than that. Only a playlist's first 100 or so tracks can be read, and private playlists don't work.
 
-**Shuffle:** `POST /shuffle` with `{ "enabled": true }` or `false` sets it; without `enabled` it toggles. While it is on, each next track is picked at random and upvotes are ignored, so `next` in the player state is empty and the order of `GET /queue` means nothing. Clearing and stopping don't change it. It belongs to the room's session: ending the stream, or closing the creator's stream page, resets it to off.
+**Shuffle:** `POST /shuffle` with `{ "enabled": true }` or `false` sets it; without `enabled` it toggles. While it is on, each next track is picked at random and upvotes are ignored, so `next` in the player state has only one track and the order of `GET /queue` means nothing. Clearing and stopping don't change it. It belongs to the room's session: ending the stream, or closing the creator's stream page, resets it to off.
 
 **Clear and stop:** `DELETE /queue` removes everything waiting and lets the current track play on. `POST /stop` also ends the current track. Both are safe to repeat.
 

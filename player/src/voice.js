@@ -1,5 +1,6 @@
 // The Discord side: one voice connection to one channel, one audio player.
 
+import { PassThrough } from 'node:stream';
 import {
   AudioPlayerStatus,
   NoSubscriberBehavior,
@@ -16,6 +17,8 @@ import { label } from './player.js';
 
 const READY_TIMEOUT_MS = 20000;
 const START_TIMEOUT_MS = 30000; // no sound by then counts as a failure
+// About 8 minutes at 128 kbit/s. When it is full, ffmpeg and yt-dlp wait.
+const PRELOAD_BUFFER_BYTES = 8 * 1024 * 1024;
 
 /** People in the channel, not counting bots (Hermes may sit there too) or this bot. */
 export async function countHumans({ voiceStates, channelId, selfId, fetchMember }) {
@@ -28,8 +31,9 @@ export async function countHumans({ voiceStates, channelId, selfId, fetchMember 
   return humans;
 }
 
-export function createVoice({ client, guild, config, log }) {
+export function createVoice({ client, guild, config, log, spawnImpl }) {
   let connection = null;
+  let preloaded = null; // { track, pipeline, output }: ready to play, but not playing
   let current = null; // { resource, pipeline, started, finish, onStart }
   let wantPaused = false;
   const voice = { onChange: () => {} };
@@ -51,14 +55,31 @@ export function createVoice({ client, guild, config, log }) {
     }
     if (after.status === AudioPlayerStatus.Idle && before.resource === playing.resource) {
       // The stream ended. Wait for yt-dlp's exit code, so a cut-off download isn't a success.
+      const endedAt = Date.now();
       await playing.pipeline.exited(5000);
-      playing.finish(playing.pipeline.failed());
+      playing.finish(playing.pipeline.failed(), endedAt);
     }
   });
   audioPlayer.on('error', (err) => {
     log.warn(`Audio error: ${describe(err)}`);
     current?.finish('audio player error');
   });
+
+  const startPipeline = (track) =>
+    spawnPipeline({
+      videoId: track.extractedId,
+      ytdlpPath: config.ytdlpPath,
+      ffmpegPath: config.ffmpegPath,
+      cookiesFile: config.cookiesFile,
+      extraArgs: config.ytdlpExtraArgs,
+      spawnImpl,
+    });
+
+  function dropPreloaded() {
+    preloaded?.pipeline.kill();
+    preloaded?.output.destroy();
+    preloaded = null;
+  }
 
   Object.assign(voice, {
     isConnected: () =>
@@ -108,34 +129,51 @@ export function createVoice({ client, guild, config, log }) {
     },
 
     async leave() {
+      dropPreloaded();
       const leaving = connection;
       connection = null;
       leaving?.destroy();
     },
 
-    play(track, { onStart, onEnd }) {
-      const pipeline = spawnPipeline({
-        videoId: track.extractedId,
-        ytdlpPath: config.ytdlpPath,
-        ffmpegPath: config.ffmpegPath,
-        cookiesFile: config.cookiesFile,
-        extraArgs: config.ytdlpExtraArgs,
+    /** Gets a track ready, so that play() can start it at once. Replaces the last one; null: none. */
+    preload(track) {
+      if (track && preloaded?.track.id === track.id) return;
+      dropPreloaded();
+      if (!track) return;
+      const pipeline = startPipeline(track);
+      const output = new PassThrough({ readableHighWaterMark: PRELOAD_BUFFER_BYTES });
+      const entry = { track, pipeline, output };
+      preloaded = entry;
+      pipeline.output.pipe(output);
+      pipeline.onFailure((reason) => {
+        if (preloaded !== entry) return;
+        dropPreloaded();
+        log.warn(`Couldn't preload ${label(track)}: ${reason}`); // play() tries it from scratch
       });
-      const resource = createAudioResource(pipeline.output, { inputType: StreamType.OggOpus });
+    },
+
+    play(track, { onStart, onEnd }) {
+      const ready = preloaded?.track.id === track.id ? preloaded : null;
+      if (ready) preloaded = null;
+      else dropPreloaded();
+      const pipeline = ready?.pipeline ?? startPipeline(track);
+      const resource = createAudioResource(ready?.output ?? pipeline.output, {
+        inputType: StreamType.OggOpus,
+      });
       const playing = { resource, pipeline, started: false, onStart };
       const timer = setTimeout(() => playing.finish('no audio after 30s'), START_TIMEOUT_MS);
-      playing.finish = (failure) => {
+      playing.finish = (failure, endedAt = Date.now()) => {
         if (current !== playing) return;
         current = null;
         clearTimeout(timer);
         pipeline.kill();
         audioPlayer.stop(true);
         if (failure) log.warn(`${label(track)} failed: ${failure}`);
-        onEnd({ failed: Boolean(failure), reason: failure || null });
+        onEnd({ failed: Boolean(failure), reason: failure || null, endedAt });
       };
       playing.onStart = () => {
         clearTimeout(timer);
-        onStart();
+        onStart({ preloaded: ready !== null });
       };
       // Before sound starts, a failure ends the track at once; after, the stream end does.
       pipeline.onFailure((reason) => {

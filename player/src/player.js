@@ -37,7 +37,8 @@ export class Player {
    * @param {object} deps
    * @param {ReturnType<import('./api.js').createApi>} deps.api
    * @param {object} deps.voice The Discord side; see voice.js.
-   * @param {object} deps.config Uses pollIntervalMs, emptyGraceSeconds, idleLeaveSeconds and controlKey.
+   * @param {object} deps.config Uses pollIntervalMs, preloadAfterSeconds, emptyGraceSeconds,
+   *   idleLeaveSeconds and controlKey.
    * @param {{info: Function, warn: Function, error: Function}} deps.log
    * @param {(text: string) => Promise<void>} [deps.announce] Tells people in Discord.
    * @param {() => number} [deps.now]
@@ -54,7 +55,9 @@ export class Player {
   }) {
     Object.assign(this, { api, voice, config, log, announce, now, setTimer });
     this.state = null; // last full player state from EchoDeck
-    this.playback = null; // { token, id, track, attempt, started }
+    this.playback = null; // { token, id, track, attempt, playedAt, started, startedAt }
+    this.preloadedId = null; // the next track, once voice.preload() was told to get it ready
+    this.endedAt = null; // when the last track ended, until the next one makes sound
     this.tokens = 0;
     this.finished = []; // ids this player has ended, newest last
     this.pendingAdvance = null; // an ended id EchoDeck hasn't acknowledged yet
@@ -143,6 +146,8 @@ export class Player {
   /** Stop playing, leave the channel and say why. The room itself isn't changed. */
   async #leave(notice) {
     this.#stop();
+    this.#dropPreload();
+    this.endedAt = null;
     if (!this.voice.isConnected()) return;
     this.log.info(notice);
     await this.voice.leave();
@@ -236,6 +241,7 @@ export class Player {
     const now = this.now();
     if (now < this.pausedUntil) {
       this.#stop();
+      this.#dropPreload();
       return;
     }
 
@@ -255,6 +261,8 @@ export class Player {
     const current = state.current;
     if (!current) {
       this.#stop();
+      this.#dropPreload();
+      this.endedAt = null; // silence from here on isn't a gap between songs
       await this.#startIdleRoom(state, humans);
       return;
     }
@@ -279,6 +287,35 @@ export class Player {
     }
     if (state.isPaused) this.voice.pause();
     else this.voice.resume();
+    this.#preloadNext(state, now);
+  }
+
+  /**
+   * Runs on every poll while a track is current. Gets the next one ready once
+   * this one has played for a while, and drops it when something else is next.
+   */
+  #preloadNext(state, now) {
+    const next = state.next?.[0] ?? null;
+    if (this.preloadedId !== null && this.preloadedId !== next?.id) this.#dropPreload();
+
+    const { preloadAfterSeconds } = this.config;
+    // An older EchoDeck doesn't send the video id.
+    if (!preloadAfterSeconds || !next?.extractedId || this.preloadedId === next.id) return;
+    if (state.isPaused || !this.playback?.started) return;
+    if (now - this.playback.startedAt < preloadAfterSeconds * 1000) return;
+    this.preloadedId = next.id; // also if it fails: play() then loads it as usual
+    this.log.info(`Preloading ${label(next)}`);
+    try {
+      this.voice.preload(next);
+    } catch (err) {
+      this.log.warn(`Couldn't preload ${label(next)}: ${describe(err)}`);
+    }
+  }
+
+  #dropPreload() {
+    if (this.preloadedId === null) return;
+    this.preloadedId = null;
+    this.voice.preload(null);
   }
 
   /** Nothing is current but songs are waiting: start the room, if anyone is listening. */
@@ -299,12 +336,24 @@ export class Player {
 
   #start(track, attempt) {
     const token = ++this.tokens;
-    this.playback = { token, id: track.id, track, attempt, started: false };
+    this.playback = {
+      token,
+      id: track.id,
+      track,
+      attempt,
+      playedAt: this.now(),
+      started: false,
+      startedAt: null,
+    };
+    this.preloadedId = null; // voice.play() uses it or drops it
     this.log.info(`Playing ${label(track)}${attempt > 1 ? ` (try ${attempt})` : ''}`);
     const ended = (outcome) => this.#serial(() => this.#ended(token, outcome));
     try {
       this.voice.play(track, {
-        onStart: () => this.#serial(() => this.#started(token)),
+        onStart: ({ preloaded = false } = {}) => {
+          const at = this.now(); // before waiting for other steps
+          return this.#serial(() => this.#started(token, at, preloaded));
+        },
         onEnd: ended,
       });
     } catch (err) {
@@ -316,13 +365,19 @@ export class Player {
   #stop() {
     if (!this.playback) return;
     this.playback = null; // first, so the stopped track's end is ignored
+    this.endedAt = null;
     this.voice.stop();
   }
 
-  #started(token) {
+  #started(token, at, preloaded) {
     if (this.playback?.token !== token) return;
     this.playback.started = true;
+    this.playback.startedAt = at;
     this.failures = 0;
+    const gap = this.endedAt === null ? '' : `, ${at - this.endedAt} ms after the last track ended`;
+    this.endedAt = null;
+    const loading = `${at - this.playback.playedAt} ms to load`;
+    this.log.info(`First audio: ${loading}${preloaded ? ' (preloaded)' : ''}${gap}`);
   }
 
   #retry(token) {
@@ -330,10 +385,11 @@ export class Player {
     this.#start(this.playback.track, this.playback.attempt + 1);
   }
 
-  async #ended(token, { failed = false, reason = null } = {}) {
+  async #ended(token, { failed = false, reason = null, endedAt = this.now() } = {}) {
     const playback = this.playback;
     if (playback?.token !== token) return; // stopped on purpose, or already handled
     const { id, track, attempt, started } = playback;
+    this.endedAt ??= endedAt; // a track that never made sound is part of the gap
 
     // Most failures before any sound are a network blip: wait, then try the same track again.
     if (failed && !started && attempt <= retriesFor(reason) && this.state?.current?.id === id) {

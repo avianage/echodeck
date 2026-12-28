@@ -136,8 +136,9 @@ export function loadConfig(env) {
     commandRateLimit: integer(env, 'COMMAND_RATE_LIMIT', 5, 1, 100),
     telegramToken, // null, or no user: no Telegram control
     telegramUserId: telegramUser ? Number(telegramUser) : null,
-    // 2000 ms minimum keeps polling (plus advances) inside the API's 60 a minute per key.
-    pollIntervalMs: integer(env, 'POLL_INTERVAL_MS', 2500, 2000, 60000),
+    // 1500 ms is 40 requests a minute, which leaves room for advances in the API's 60 per key.
+    pollIntervalMs: integer(env, 'POLL_INTERVAL_MS', 1500, 1500, 60000),
+    preloadAfterSeconds: integer(env, 'PRELOAD_AFTER_SECONDS', 10, 0, 3600), // 0: never
     emptyGraceSeconds: integer(env, 'EMPTY_GRACE_SECONDS', 300, 0, 86400),
     idleLeaveSeconds: integer(env, 'IDLE_LEAVE_SECONDS', 300, 60, 86400),
     queueExpireHours: integer(env, 'QUEUE_EXPIRE_HOURS', 72, 0, 8760), // 0: never

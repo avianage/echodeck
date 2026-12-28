@@ -30,7 +30,9 @@ export class FakeRoom {
       isPaused: this.isPaused,
       shuffle: this.shuffle,
       queueLength: this.queue.length,
-      next: this.queue.slice(0, 5).map(({ id, title }) => ({ id, title })),
+      next: this.queue
+        .slice(0, 5)
+        .map(({ id, extractedId, title }) => ({ id, extractedId, title })),
     };
   }
 
@@ -109,6 +111,10 @@ export class FakeVoice {
     this.events.push(`play ${track.id}`);
   }
 
+  preload(track) {
+    this.events.push(track ? `preload ${track.id}` : 'drop preload');
+  }
+
   stop() {
     if (this.playing) this.events.push(`stop ${this.playing.track.id}`);
     this.playing = null;
@@ -125,8 +131,8 @@ export class FakeVoice {
   }
 
   /** The current track starts making sound. */
-  async start() {
-    await this.playing.onStart();
+  async start(details) {
+    await this.playing.onStart(details);
   }
 
   /** The current track ends; returns the handlers so a test can fire them again. */
@@ -169,6 +175,7 @@ export function setup({ room = {}, humans = 1, config = {} } = {}) {
     log,
     config: {
       pollIntervalMs: 2500,
+      preloadAfterSeconds: 10,
       emptyGraceSeconds: 300,
       idleLeaveSeconds: 300,
       controlKey: 'k',
