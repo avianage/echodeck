@@ -17,6 +17,8 @@ import {
   AgentQuerySchema,
   AgentQueueResponseSchema,
   AgentResolveResponseSchema,
+  AgentShuffleResponseSchema,
+  AgentShuffleSchema,
   AgentSkipSchema,
   AgentStopResponseSchema,
   AgentStopSchema,
@@ -326,6 +328,13 @@ const routes: ApiRoute[] = [
     query: ['q'],
   },
   {
+    method: 'patch',
+    path: '/api/streams/shuffle',
+    auth: 'session',
+    summary: 'Turn shuffle on or off in a room',
+    requestSchema: 'genericJson',
+  },
+  {
     method: 'post',
     path: '/api/streams/sync',
     auth: 'session',
@@ -465,7 +474,7 @@ const agentRoutes: AgentRoute[] = [
     method: 'get',
     path: '/api/agent/v1/queue',
     scope: 'queue:read',
-    summary: "List unplayed tracks in the key's own room, in play order",
+    summary: "List unplayed tracks in the key's own room, in play order unless shuffle is on",
     success: { status: '200', description: 'Queue', schema: AgentQueueResponseSchema },
   },
   {
@@ -572,6 +581,15 @@ const agentRoutes: AgentRoute[] = [
       '400': 'Invalid body',
       '409': { description: 'Nothing is playing', schema: AgentConflictSchema },
     },
+  },
+  {
+    method: 'post',
+    path: '/api/agent/v1/shuffle',
+    scope: 'playback:control',
+    summary: 'Turn shuffle on or off, or toggle it; it stays that way until changed',
+    body: { schema: AgentShuffleSchema, optional: true },
+    success: { status: '200', description: 'New setting', schema: AgentShuffleResponseSchema },
+    errors: { '400': 'Invalid body' },
   },
   {
     method: 'get',

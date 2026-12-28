@@ -164,7 +164,10 @@ model CurrentStream {
   mode            String   @default("BROADCAST") // "BROADCAST" | "JAM" — fixed at session start
   slowModeSeconds Int      @default(0) // chat cooldown per non-mod sender; 0 = off, adjustable mid-session
   pinnedMessageId String?
-  // Changes whenever the room's track, pause state or queue does; polled by
+  // Play the queue in random order, ignoring upvotes. Change it with setShuffle
+  // (app/lib/roomState.ts).
+  shuffle         Boolean  @default(false)
+  // Changes whenever the room's track, pause state, shuffle or queue does; polled by
   // echo-player. Bump it with bumpStateVersion (app/lib/roomState.ts).
   stateVersion    Int      @default(1)
   stream          Stream?  @relation(fields: [streamId], references: [id])

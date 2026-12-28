@@ -11,6 +11,7 @@ An MCP server (stdio) that lets a Hermes agent control the music in its own Echo
 | `skip()` | Skips the current song. | `playback:control`, `queue:read` |
 | `queue_remove(id)` | Removes a waiting song. | `queue:remove` |
 | `pause()` / `resume()` | Pauses or resumes. | `playback:control` |
+| `echo_shuffle(enabled)` | Turns random play order on or off. | `playback:control` |
 
 The tools change EchoDeck's state. Sound comes from echo-player, which follows that state.
 

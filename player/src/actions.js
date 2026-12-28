@@ -21,6 +21,7 @@ export const DESCRIPTIONS = {
   skip: 'Skip the current song',
   pause: 'Pause the music',
   resume: 'Resume the music',
+  shuffle: 'Play the queue in random order, or in order again',
   remove: 'Remove a song from the queue',
   clear: 'Remove every waiting song; the current one keeps playing',
   stop: 'Stop the music, empty the queue and leave the voice channel',
@@ -82,6 +83,7 @@ function statusText({ room, voice, uptimeSeconds }, format) {
     if (room.title === null) lines.push('Nothing is playing.');
     else lines.push(`${room.isPaused ? 'Paused' : 'Now playing'}: ${format.song(room)}`);
     lines.push(`Queue: ${songs(room.queueLength)}`);
+    lines.push(`Shuffle: ${room.shuffle ? 'on' : 'off'}`);
   }
   const people = `${voice.humans} ${voice.humans === 1 ? 'person' : 'people'}`;
   const where = `${voice.connected ? 'in' : 'not in'} ${format.text(voice.channelName)}`;
@@ -176,14 +178,16 @@ export function createActions({ control, player, status, format, now = Date.now 
     },
 
     async queue({ userId }) {
-      const queue = await control.queue();
+      const { queue, shuffle } = await control.queue();
       for (const [id, { at }] of listings) if (now() - at >= LISTING_TTL_MS) listings.delete(id);
       listings.set(userId, { at: now(), queue });
       if (queue.length === 0) return 'The queue is empty.';
       const lines = queue.slice(0, QUEUE_SHOWN).map((track, i) => `${i + 1}. ${show(track)}`);
       const total = `${songs(queue.length)} in the queue`;
       const shown = queue.length > QUEUE_SHOWN ? `, first ${QUEUE_SHOWN} shown` : '';
-      return `${total}${shown}:\n${lines.join('\n')}`;
+      // The numbers stay, because /remove takes them.
+      const order = shuffle ? '\nShuffle is on, so they play in random order, not this one.' : '';
+      return `${total}${shown}:\n${lines.join('\n')}${order}`;
     },
 
     async nowplaying() {
@@ -214,12 +218,16 @@ export function createActions({ control, player, status, format, now = Date.now 
       return 'Resumed.';
     },
 
+    async shuffle({ enabled }) {
+      return `Shuffle ${(await control.shuffle(enabled)) ? 'on' : 'off'}.`;
+    },
+
     async remove({ position, userId }) {
       // Use the list this person saw, so a queue that has moved since can't
       // make them remove a different song.
       const seen = listings.get(userId);
       const fresh = seen && now() - seen.at < LISTING_TTL_MS;
-      const queue = fresh ? seen.queue : await control.queue();
+      const queue = fresh ? seen.queue : (await control.queue()).queue;
       const track = queue[position - 1];
       if (!track) throw new Refusal(`There is no song at position ${position}. Check /queue.`);
       await control.remove(track.id);

@@ -13,7 +13,17 @@ const VOICE = '223456789012345678';
 const TEXT = '323456789012345678';
 const USER = '423456789012345678';
 const LOOKUPS = ['queue', 'nowplaying', 'status'];
-const NEED_VOICE = ['play', 'playlist', 'skip', 'pause', 'resume', 'remove', 'clear', 'stop'];
+const NEED_VOICE = [
+  'play',
+  'playlist',
+  'skip',
+  'pause',
+  'resume',
+  'shuffle',
+  'remove',
+  'clear',
+  'stop',
+];
 const PUBLIC = NEED_VOICE.filter((name) => name !== 'remove');
 const NAMES = [...LOOKUPS, ...NEED_VOICE];
 
@@ -143,7 +153,7 @@ const alreadyAcknowledged = () =>
   Object.assign(new Error('Interaction has already been acknowledged.'), { code: 40060 });
 
 const STATUS = {
-  room: { title: 'Title cur', isPaused: false, queueLength: 2, upToDate: true },
+  room: { title: 'Title cur', isPaused: false, shuffle: false, queueLength: 2, upToDate: true },
   voice: { channelName: 'Music', connected: true, humans: 3 },
   uptimeSeconds: 100_000,
 };
@@ -378,6 +388,27 @@ describe('commands', () => {
     });
   }
 
+  it('/shuffle sets it, or switches it without a mode', async () => {
+    const answers = [true, false, true].map((shuffle) => json(200, { shuffle }));
+    const { run, requests } = setup({ responses: answers });
+    assert.equal((await run('shuffle', { mode: 'on' })).content, 'Sam: Shuffle on.');
+    assert.equal((await run('shuffle', { mode: 'off' })).content, 'Sam: Shuffle off.');
+    const seen = await run('shuffle');
+    assert.deepEqual([seen.content, seen.ephemeral], ['Sam: Shuffle on.', false]);
+    assert.deepEqual(
+      requests.map(({ call, body }) => [call, body]),
+      [{ enabled: true }, { enabled: false }, {}].map((body) => ['POST /shuffle', body]),
+    );
+  });
+
+  it('/queue says when its order is not the play order', async () => {
+    const { run } = setup({ responses: [json(200, { queue: [song('a')], shuffle: true })] });
+    assert.equal(
+      (await run('queue')).content,
+      '1 song in the queue:\n1. `Title a`\nShuffle is on, so they play in random order, not this one.',
+    );
+  });
+
   it('/remove finds the position in the current queue', async () => {
     const { run, requests } = setup({
       responses: [
@@ -566,6 +597,7 @@ describe('/status', () => {
     assert.deepEqual(await text(STATUS), [
       'Now playing: `Title cur`',
       'Queue: 2 songs',
+      'Shuffle: off',
       "Voice channel: I'm in Music, with 3 people there",
       'Uptime: 1d 3h 46m',
     ]);
@@ -580,6 +612,7 @@ describe('/status', () => {
     assert.deepEqual(lines, [
       'Paused: `Title cur`',
       'Queue: 1 song',
+      'Shuffle: off',
       "Voice channel: I'm not in Music \\*VIP\\*, with 1 person there",
       'Uptime: 42s',
     ]);
@@ -745,6 +778,7 @@ describe('answering', () => {
     skip: () => [json(200, state)],
     pause: () => [json(200, state)],
     resume: () => [json(200, state)],
+    shuffle: () => [json(200, { shuffle: true })],
     remove: () => [json(200, { queue: [song('a')] }), new Response(null, { status: 204 })],
     clear: () => [json(200, { removed: 1 })],
     stop: () => [json(200, state)],
