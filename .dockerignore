@@ -1,5 +1,4 @@
-node_modules
-!node_modules/.prisma
+**/node_modules
 .npm
 .next
 out
@@ -31,5 +30,20 @@ prisma/dev.db-journal
 # Database backups
 *.sql
 backup_*.sql
-bot/cookies.txt
-bot/cookies.txt
+**/cookies.txt
+
+# Not part of the web app: deployed on their own, or not at all
+.github
+bot
+mcp
+player
+__tests__
+scratch
+*.webm
+*.log
+tsconfig.tsbuildinfo
+eslint-*.txt
+eslint-output.json
+lint-*.txt
+ts_err*.txt
+warnings.txt
