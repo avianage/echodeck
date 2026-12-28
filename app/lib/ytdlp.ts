@@ -31,7 +31,7 @@ const resolveVideoCache = new Map<string, CacheEntry>();
 const inflightAudio = new Map<string, Promise<string>>();
 const inflightVideo = new Map<string, Promise<string>>();
 
-// In production, use the system yt-dlp binary (installed via apk in Docker).
+// In production, use the system yt-dlp binary (installed by the Dockerfile).
 // Locally, fall back to yt-dlp-exec's own default export, which is bound to
 // its vendored binary in node_modules/yt-dlp-exec/bin — passing `undefined`
 // to `create()` does NOT fall back to that path (it passes undefined straight

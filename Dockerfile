@@ -36,17 +36,27 @@ ARG NEXT_PUBLIC_CF_BEACON_TOKEN
 ENV NEXT_PUBLIC_CF_BEACON_TOKEN=$NEXT_PUBLIC_CF_BEACON_TOKEN
 RUN npx next build --webpack
 
-# Bundle prisma CLI with all dependencies for runtime migrations
-RUN node /app/scripts/bundle-prisma.js
+# Bundle the prisma CLI for runtime migrations, then check without a database that
+# it still runs: this fails the build if the bundle lacks something it needs.
+RUN node /app/scripts/bundle-prisma.js \
+    && DATABASE_URL=postgresql://unused node /prisma-bundle/node_modules/.bin/prisma \
+      migrate diff --from-empty --to-schema=./prisma/schema.prisma --script > /dev/null
+
+# Leave out what can't be used here: other databases' query compilers, and sharp's
+# glibc build (Alpine uses the linuxmusl one)
+RUN rm -rf .next/standalone/node_modules/@img/*-linux-x64 \
+      node_modules/@prisma/client/runtime/query_compiler_*.cockroachdb.* \
+      node_modules/@prisma/client/runtime/query_compiler_*.mysql.* \
+      node_modules/@prisma/client/runtime/query_compiler_*.sqlite.* \
+      node_modules/@prisma/client/runtime/query_compiler_*.sqlserver.*
 
 # Production stage
 FROM node:22.11.0-alpine AS runner
 WORKDIR /app
 
-# Install runtime dependencies for yt-dlp (system package), ffmpeg, and python3
-RUN apk add --no-cache python3 ffmpeg yt-dlp
-# Overwrite the apk-installed yt-dlp with the latest binary (pre-downloaded on
-# the host by the deploy script to avoid Docker bridge network issues).
+# yt-dlp's release file is a Python program. Together with python3 it is a smaller
+# download than the standalone yt-dlp_musllinux. No ffmpeg: the app only asks for URLs.
+RUN apk add --no-cache python3
 # latest yt-dlp at build time (YouTube breaks old versions; the binary isn't in git)
 RUN wget -qO /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
     && chmod 755 /usr/local/bin/yt-dlp && /usr/local/bin/yt-dlp --version

@@ -173,7 +173,7 @@ A key's scopes are fixed: to change them, create a new key and revoke the old on
 
 ## 🐳 Deployment
 
-- **Dockerfile structure**: Multi-stage build (`builder` → `runner`). The `runner` stage installs `python3`, `ffmpeg`, and `yt-dlp` as native system dependencies required for server-side playback resolution.
+- **Dockerfile structure**: Multi-stage build (`builder` → `runner`). The `runner` stage installs `python3` and `yt-dlp`, which server-side playback resolution needs. To keep pulls small, `scripts/bundle-prisma.js` leaves packages that migrations don't use out of the bundled Prisma CLI.
 - **docker-compose setup**: Configures the pre-built `echodeck` image on an isolated bridge network, exposing port `3002`, with secrets bound from `.env.production`.
 - **Nginx Proxy Manager + Cloudflare DNS**: Recommended routing setup. NPM handles SSL termination and internal port mapping (to `3002`); Cloudflare manages DNS and edge caching.
 - **Known deployment gotchas**:
