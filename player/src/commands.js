@@ -43,6 +43,12 @@ export const COMMAND_DEFINITIONS = [
   command('skip'),
   command('pause'),
   command('resume'),
+  command('shuffle').addStringOption((option) =>
+    option
+      .setName('mode')
+      .setDescription('On or off; leave it out to switch')
+      .addChoices({ name: 'on', value: 'on' }, { name: 'off', value: 'off' }),
+  ),
   command('remove').addIntegerOption((option) =>
     option
       .setName('position')
@@ -157,6 +163,13 @@ export function createCommandHandler({
   // isPublic: everyone sees that it worked, and who did it. All else is private.
   const change = { needsVoice: true, isPublic: true };
   const commands = {
+    shuffle: {
+      ...change,
+      args: (options) => {
+        const mode = options.getString('mode');
+        return { enabled: mode ? mode === 'on' : undefined };
+      },
+    },
     play: { ...change, args: (options) => ({ query: options.getString('query', true) }) },
     playlist: { ...change, args: (options) => ({ url: options.getString('url', true) }) },
     queue: {},

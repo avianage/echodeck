@@ -148,14 +148,16 @@ npx tsx scripts/agent-key.ts revoke <id|prefix>
 | `queue:read` | `GET /queue`, `GET /now-playing`, `POST /resolve` |
 | `queue:add` | `POST /queue`, `POST /queue/playlist` |
 | `queue:remove` | `DELETE /queue/{id}`, `DELETE /queue` |
-| `playback:control` | `POST /skip`, `POST /playback`, `POST /stop` |
+| `playback:control` | `POST /skip`, `POST /playback`, `POST /stop`, `POST /shuffle` |
 | `player:state` | `GET /player-state`, `POST /player/advance` (for echo-player) |
 
 A key's scopes are fixed: to change them, create a new key and revoke the old one. Give echo-player its own key.
 
-**Player loop:** poll `GET /player-state?sinceVersion=<last version>` every 2 seconds or slower; the default limit is 60 requests per minute per key. When `current` is null and `next` is not empty, call `POST /player/advance` with `{ "finishedStreamId": null }` to start. When a track ends, call it with that track's id. Repeating either call is safe. Changes made through the API are recorded in `AgentAuditLog`.
+**Player loop:** poll `GET /player-state?sinceVersion=<last version>` every 2 seconds or slower; the default limit is 60 requests per minute per key. When `current` is null and `queueLength` is above 0, call `POST /player/advance` with `{ "finishedStreamId": null }` to start, once per `version`: if every waiting track is blocked, it changes nothing. When a track ends, call it with that track's id. Repeating either call is safe. Changes made through the API are recorded in `AgentAuditLog`.
 
 **Playlists:** `POST /queue/playlist` with `{ "url": "https://..." }` takes a YouTube or Spotify playlist link and adds its first tracks, as many as fit in the queue. It skips blocked videos and ones already waiting, and reports counts for each. Tracks past the per-request limit are left out. It can take up to about 20 seconds, so give the client a longer timeout than that. For YouTube only the first page (about 100 tracks) is read, and private playlists don't work.
+
+**Shuffle:** `POST /shuffle` with `{ "enabled": true }` or `false` sets it; without `enabled` it toggles. While it is on, each next track is picked at random and upvotes are ignored, so `next` in the player state is empty and the order of `GET /queue` means nothing. Clearing and stopping don't change it. It belongs to the room's session: ending the stream, or closing the creator's stream page, resets it to off.
 
 **Clear and stop:** `DELETE /queue` removes everything waiting and lets the current track play on. `POST /stop` also ends the current track. Both are safe to repeat.
 

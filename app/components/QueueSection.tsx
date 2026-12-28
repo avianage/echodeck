@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Trash2, ChevronDown, ChevronUp, PlayCircle } from 'lucide-react';
+import { Trash2, ChevronDown, ChevronUp, PlayCircle, Shuffle } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import Image from 'next/image';
@@ -25,6 +25,9 @@ interface QueueSectionProps {
   currentUserId: string | null;
   creatorId: string;
   canPlayNow?: boolean;
+  shuffle: boolean;
+  canShuffle: boolean;
+  onShuffleChange: (enabled: boolean) => Promise<void>;
   onVote: (id: string, isUpvote: boolean) => void;
   onRemove: (streamId: string) => void;
   onPlayNow?: (streamId: string) => void;
@@ -35,12 +38,25 @@ export function QueueSection({
   currentUserId,
   creatorId,
   canPlayNow,
+  shuffle,
+  canShuffle,
+  onShuffleChange,
   onVote,
   onRemove,
   onPlayNow,
 }: QueueSectionProps) {
   const [votingIds, setVotingIds] = useState<Set<string>>(new Set());
   const [playingNowId, setPlayingNowId] = useState<string | null>(null);
+  const [changingShuffle, setChangingShuffle] = useState(false);
+
+  const handleShuffleClick = async () => {
+    setChangingShuffle(true);
+    try {
+      await onShuffleChange(!shuffle);
+    } finally {
+      setChangingShuffle(false);
+    }
+  };
 
   const handlePlayNowClick = async (id: string) => {
     if (playingNowId) return;
@@ -68,12 +84,32 @@ export function QueueSection({
 
   return (
     <div className="space-y-4">
-      <h2 className="text-2xl font-bold text-white flex items-center gap-2">
-        Upcoming{' '}
-        <span className="text-sm font-normal text-gray-400 bg-gray-800 px-2 py-0.5 rounded-full">
-          {queue.length}
-        </span>
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-2xl font-bold text-white flex items-center gap-2">
+          Upcoming{' '}
+          <span className="text-sm font-normal text-gray-400 bg-gray-800 px-2 py-0.5 rounded-full">
+            {queue.length}
+          </span>
+        </h2>
+        {canShuffle && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-pressed={shuffle}
+            disabled={changingShuffle}
+            onClick={handleShuffleClick}
+            className={shuffle ? 'text-green-500' : 'text-gray-400'}
+          >
+            <Shuffle className="mr-1.5 h-4 w-4" />
+            Shuffle
+          </Button>
+        )}
+      </div>
+      {shuffle && (
+        <p className="text-sm text-gray-400">
+          Shuffle on: songs play in random order, whatever their place or votes here.
+        </p>
+      )}
       {queue.length <= 0 ? (
         <Card className="bg-gray-900/30 border-gray-800 border-dashed text-white">
           <CardContent className="p-8 flex items-center justify-center opacity-50">

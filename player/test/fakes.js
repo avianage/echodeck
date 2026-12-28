@@ -17,6 +17,7 @@ export class FakeRoom {
     this.current = current && track(current);
     this.queue = queue.map(track);
     this.isPaused = isPaused;
+    this.shuffle = false;
     this.version = 1;
     this.calls = [];
     this.failures = []; // errors to throw from the next calls, in order
@@ -27,6 +28,7 @@ export class FakeRoom {
       version: this.version,
       current: this.current,
       isPaused: this.isPaused,
+      shuffle: this.shuffle,
       queueLength: this.queue.length,
       next: this.queue.slice(0, 5).map(({ id, title }) => ({ id, title })),
     };

@@ -90,6 +90,12 @@ export function createTelegramApi({ token, fetchImpl = fetch, sleep = sleepFor, 
 /** Reads the text after a command, or returns null if it isn't usable. */
 const textArg = (key) => (text) =>
   text && text.length <= MAX_QUERY_LENGTH ? { [key]: text } : null;
+/** "on", "off" or nothing, which means switch. */
+const switchArg = (text) => {
+  const word = text.toLowerCase();
+  if (word === '') return {};
+  return word === 'on' || word === 'off' ? { enabled: word === 'on' } : null;
+};
 const positionArg = (text) => (/^0*[1-9]\d{0,5}$/.test(text) ? { position: Number(text) } : null);
 
 // action: its name in actions.js, if that differs.
@@ -103,6 +109,7 @@ const COMMANDS = {
   skip: {},
   pause: {},
   resume: {},
+  shuffle: { usage: '[on|off]', args: switchArg },
   remove: { usage: '<number in /queue>', args: positionArg },
   clear: {},
   stop: {},

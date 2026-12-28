@@ -31,6 +31,8 @@ it('documents the agent routes with real schemas', () => {
   expect(paths['/api/agent/v1/queue'].delete.responses['200']).toBeDefined();
   expect(paths['/api/agent/v1/stop'].post.requestBody.required).toBe(false);
 
+  expect(paths['/api/agent/v1/shuffle'].post.requestBody.required).toBe(false);
+
   const remove = paths['/api/agent/v1/queue/{id}'].delete;
   expect(remove.parameters).toMatchObject([{ name: 'id', in: 'path', required: true }]);
   expect(remove.responses['204'].content).toBeUndefined();

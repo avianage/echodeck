@@ -9,6 +9,7 @@ export type AgentAction =
   | 'stop'
   | 'playback:pause'
   | 'playback:resume'
+  | 'shuffle:set'
   | 'player:advance';
 
 export interface AgentAuditEntry {
@@ -17,7 +18,7 @@ export interface AgentAuditEntry {
   action: AgentAction;
   /**
    * The track acted on. For skip, stop and advance, the one being left (null if
-   * none was playing). Null for changes to many tracks at once.
+   * none was playing). Null for changes to many tracks at once, or to none.
    */
   streamId: string | null;
 }

@@ -220,6 +220,7 @@ describe('GET /queue', () => {
         { ...TRACK, id: 'b', upvotes: 3 },
         { ...TRACK, id: 'a', upvotes: 0 },
       ],
+      shuffle: false,
     });
   });
 });
@@ -289,7 +290,7 @@ describe('GET /now-playing', () => {
   it('returns null when nothing is playing', async () => {
     const res = await nowPlaying(request('now-playing'));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ nowPlaying: null });
+    expect(await res.json()).toEqual({ nowPlaying: null, shuffle: false });
   });
 
   it('returns the current track', async () => {
@@ -311,6 +312,7 @@ describe('GET /now-playing', () => {
         currentTime: 12,
         updatedAt: updatedAt.toISOString(),
       },
+      shuffle: false,
     });
   });
 });

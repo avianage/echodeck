@@ -23,15 +23,16 @@ describe('getStatus', () => {
     clock.t += 90_500;
     const calls = api.calls.length;
     assert.deepEqual(await status(), {
-      room: { title: 'Title a', isPaused: false, queueLength: 2, upToDate: true },
+      room: { title: 'Title a', isPaused: false, shuffle: false, queueLength: 2, upToDate: true },
       voice: { channelName: 'Music', connected: true, humans: 2 },
       uptimeSeconds: 90,
     });
     assert.equal(api.calls.length, calls);
 
-    api.change((room) => (room.isPaused = true));
+    api.change((room) => Object.assign(room, { isPaused: true, shuffle: true }));
     await player.tick();
     assert.equal((await status()).room.isPaused, true);
+    assert.equal((await status()).room.shuffle, true);
     assert.equal(voice.paused, true);
   });
 
@@ -39,7 +40,7 @@ describe('getStatus', () => {
     const { player, status } = make({ humans: 0 });
     await player.tick();
     assert.deepEqual(await status(), {
-      room: { title: null, isPaused: false, queueLength: 0, upToDate: true },
+      room: { title: null, isPaused: false, shuffle: false, queueLength: 0, upToDate: true },
       voice: { channelName: 'Music', connected: false, humans: 0 },
       uptimeSeconds: 0,
     });
@@ -67,6 +68,7 @@ describe('getStatus', () => {
     assert.deepEqual((await status()).room, {
       title: 'Title a',
       isPaused: false,
+      shuffle: false,
       queueLength: 0,
       upToDate: false,
     });

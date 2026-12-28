@@ -54,8 +54,42 @@ export async function blockedIds(tx: Tx, videoIds: string[]): Promise<Set<string
   return new Set(blocked.map((b) => b.videoId));
 }
 
-/** The next track to play: most upvoted, then oldest, skipping blocked videos. */
+/** Whether the room plays its queue in random order. */
+export async function isShuffled(tx: Tx, roomId: string): Promise<boolean> {
+  const row = await tx.currentStream.findUnique({
+    where: { userId: roomId },
+    select: { shuffle: true },
+  });
+  return row?.shuffle ?? false;
+}
+
+/** Any unplayed track that isn't blocked, each as likely as the others. */
+async function findRandomPlayable(tx: Tx, roomId: string): Promise<Stream | null> {
+  const unplayed = { userId: roomId, played: false };
+  const candidates = await tx.stream.findMany({
+    where: unplayed,
+    select: { id: true, extractedId: true },
+  });
+  const blocked = await blockedIds(
+    tx,
+    candidates.map((c) => c.extractedId),
+  );
+  const playable = candidates.filter((c) => !blocked.has(c.extractedId));
+  while (playable.length > 0) {
+    const [{ id }] = playable.splice(Math.floor(Math.random() * playable.length), 1);
+    const track = await tx.stream.findFirst({ where: { id, ...unplayed } });
+    if (track) return track; // otherwise it was removed from the web meanwhile
+  }
+  return null;
+}
+
+/**
+ * The next track to play, skipping blocked videos: most upvoted, then oldest, or
+ * a random one while shuffle is on.
+ */
 export async function findNextPlayable(tx: Tx, roomId: string): Promise<Stream | null> {
+  if (await isShuffled(tx, roomId)) return findRandomPlayable(tx, roomId);
+
   // Check the blocklist against a small batch of leading candidates instead
   // of pulling the entire blockedVideo table into memory on every skip.
   for (let skip = 0; ; skip += CANDIDATE_BATCH_SIZE) {
@@ -281,6 +315,38 @@ export async function setPaused({
   return result.playing;
 }
 
+/**
+ * Turns shuffle on or off, or to the other setting if `enabled` is left out.
+ * Returns the new setting. Only changes made with an API key are audited.
+ */
+export async function setShuffle({
+  userId,
+  keyId,
+  enabled,
+}: {
+  userId: string;
+  keyId?: string;
+  enabled?: boolean;
+}): Promise<boolean> {
+  const { shuffle, changed } = await prismaClient.$transaction(async (tx) => {
+    await lockRoom(tx, userId);
+
+    const before = await isShuffled(tx, userId);
+    const shuffle = enabled ?? !before;
+    if (shuffle === before) return { shuffle, changed: false };
+
+    // A room that has never played has no row to keep the setting in.
+    if (shuffle) await tx.currentStream.createMany({ data: [{ userId }], skipDuplicates: true });
+    // Raw SQL for the same reason as in bumpStateVersion: updatedAt must not change.
+    await tx.$executeRaw`UPDATE "CurrentStream" SET "shuffle" = ${shuffle}, "stateVersion" = "stateVersion" + 1 WHERE "userId" = ${userId}`;
+    if (keyId) await writeAgentAudit(tx, { keyId, userId, action: 'shuffle:set', streamId: null });
+    return { shuffle, changed: true };
+  });
+
+  if (changed) broadcastToStream(userId, { type: 'shuffle_changed', shuffle });
+  return shuffle;
+}
+
 /** The room's version alone (one primary-key read), or null if it has no state row yet. */
 export async function getStateVersion(userId: string): Promise<number | null> {
   const row = await prismaClient.currentStream.findUnique({
@@ -295,18 +361,27 @@ export async function getPlayerState(userId: string): Promise<AgentPlayerState> 
   // caller holds an old version and its next poll fetches everything again.
   const row = await prismaClient.currentStream.findUnique({
     where: { userId },
-    select: { stateVersion: true, isPaused: true, stream: { select: AGENT_TRACK_SELECT } },
+    select: {
+      stateVersion: true,
+      isPaused: true,
+      shuffle: true,
+      stream: { select: AGENT_TRACK_SELECT },
+    },
   });
 
+  const shuffle = row?.shuffle ?? false;
   const where = { userId, played: false };
   const [queueLength, upcoming] = await Promise.all([
     prismaClient.stream.count({ where }),
-    prismaClient.stream.findMany({
-      where,
-      orderBy: PLAY_ORDER,
-      take: CANDIDATE_BATCH_SIZE,
-      select: { id: true, title: true, extractedId: true },
-    }),
+    // While shuffled, the next tracks aren't chosen yet, so there is nothing to preview.
+    shuffle
+      ? []
+      : prismaClient.stream.findMany({
+          where,
+          orderBy: PLAY_ORDER,
+          take: CANDIDATE_BATCH_SIZE,
+          select: { id: true, title: true, extractedId: true },
+        }),
   ]);
   const blocked = await blockedIds(
     prismaClient,
@@ -322,6 +397,7 @@ export async function getPlayerState(userId: string): Promise<AgentPlayerState> 
     version: row?.stateVersion ?? 0,
     current,
     isPaused: row?.isPaused ?? false,
+    shuffle,
     queueLength,
     next: upcoming
       .filter((s) => !blocked.has(s.extractedId))
