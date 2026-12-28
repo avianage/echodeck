@@ -92,11 +92,12 @@ export async function POST(req: NextRequest) {
           const {
             title: playlistTitle,
             tracks,
+            truncated,
             error,
           } = await getAllSpotifyPlaylistTracks(playlistIdFromUrl, spotifyToken ?? undefined);
 
           if (error) {
-            return NextResponse.json({ message: error }, { status: 500 });
+            return NextResponse.json({ message: error }, { status: 404 });
           }
 
           if (!tracks.length) {
@@ -193,6 +194,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({
             title: playlistTitle,
             videos: resolvedVideos,
+            truncated,
           });
         } catch (spotifyErr: unknown) {
            
@@ -201,7 +203,7 @@ export async function POST(req: NextRequest) {
             'Spotify playlist load error:',
           );
           return NextResponse.json(
-            { message: "Could not load Spotify playlist. Make sure it's public." },
+            { message: "This Spotify playlist is private or couldn't be read." },
             { status: 404 },
           );
         }

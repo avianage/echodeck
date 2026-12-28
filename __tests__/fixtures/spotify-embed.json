@@ -1,0 +1,201 @@
+{
+  "playlist": {
+    "props": {
+      "pageProps": {
+        "state": {
+          "data": {
+            "entity": {
+              "type": "playlist",
+              "name": "Feeling wistful",
+              "uri": "spotify:playlist:4pXi40RqKJ5TqOM9UEd2h8",
+              "id": "4pXi40RqKJ5TqOM9UEd2h8",
+              "title": "Feeling wistful",
+              "subtitle": "Avianage",
+              "authors": null,
+              "coverArt": {
+                "sources": [
+                  {
+                    "height": null,
+                    "width": null,
+                    "url": "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000da845725dc7268c12d3606854041"
+                  }
+                ]
+              },
+              "releaseDate": null,
+              "duration": 0,
+              "isPlayable": true,
+              "playabilityReason": "UNKNOWN",
+              "isExplicit": false,
+              "hasVideo": false,
+              "relatedEntityUri": "spotify:playlist:4pXi40RqKJ5TqOM9UEd2h8",
+              "trackList": [
+                {
+                  "uri": "spotify:track:2y0hUGvHaKm2p5xmJF4HBe",
+                  "uid": "7a3f41a0b566590d",
+                  "title": "Saware (From \"Phantom\")",
+                  "subtitle": "Pritam,\u00a0Arijit Singh,\u00a0Amitabh Bhattacharya",
+                  "isExplicit": false,
+                  "isNineteenPlus": false,
+                  "contentRatings": {
+                    "labels": []
+                  },
+                  "duration": 321613,
+                  "isPlayable": true,
+                  "playabilityReason": "PLAYABLE",
+                  "audioPreview": {
+                    "format": "MP3_96",
+                    "url": "https://p.scdn.co/mp3-preview/273548517f697684b90fbd35e31c69782cd1b4b4"
+                  },
+                  "entityType": "track"
+                },
+                {
+                  "uri": "spotify:track:0a1RgBxvN4gs3YAqxPI1N9",
+                  "uid": "f531eacf7a1638c9",
+                  "title": "Labon Ko (From \"Bhool Bhulaiyaa\")",
+                  "subtitle": "Pritam,\u00a0KK",
+                  "isExplicit": false,
+                  "isNineteenPlus": false,
+                  "contentRatings": {
+                    "labels": []
+                  },
+                  "duration": 341027,
+                  "isPlayable": true,
+                  "playabilityReason": "PLAYABLE",
+                  "audioPreview": {
+                    "format": "MP3_96",
+                    "url": "https://p.scdn.co/mp3-preview/84c5f0f5c731d46d6cb248188abfd0609236dbad"
+                  },
+                  "entityType": "track"
+                },
+                {
+                  "uri": "spotify:track:24b9eObMccIrDSs3NvdrRd",
+                  "uid": "658e4dca9dbc7986",
+                  "title": "Milne Hai Mujhse Aayi (From \"Aashiqui 2\")",
+                  "subtitle": "Arijit Singh",
+                  "isExplicit": false,
+                  "isNineteenPlus": false,
+                  "contentRatings": {
+                    "labels": []
+                  },
+                  "duration": 295798,
+                  "isPlayable": true,
+                  "playabilityReason": "PLAYABLE",
+                  "audioPreview": {
+                    "format": "MP3_96",
+                    "url": "https://p.scdn.co/mp3-preview/a9fa0fd07561b73d658d1f9b7293206627461786"
+                  },
+                  "entityType": "track"
+                }
+              ],
+              "attributes": [],
+              "format": "",
+              "visualIdentity": {
+                "image": [
+                  {
+                    "url": "https://image-cdn-ak.spotifycdn.com/image/ab67706c00006c115725dc7268c12d3606854041",
+                    "maxHeight": 64,
+                    "maxWidth": 64
+                  },
+                  {
+                    "url": "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000bebb5725dc7268c12d3606854041",
+                    "maxHeight": 640,
+                    "maxWidth": 640
+                  },
+                  {
+                    "url": "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000da845725dc7268c12d3606854041",
+                    "maxHeight": 300,
+                    "maxWidth": 300
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "track": {
+    "props": {
+      "pageProps": {
+        "state": {
+          "data": {
+            "entity": {
+              "type": "track",
+              "name": "Never Gonna Give You Up",
+              "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+              "id": "4uLU6hMCjMI75M1A2tKUQC",
+              "title": "Never Gonna Give You Up",
+              "artists": [
+                {
+                  "name": "Rick Astley",
+                  "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt"
+                }
+              ],
+              "releaseDate": {
+                "isoString": "1987-11-12T00:00:00Z"
+              },
+              "duration": 213560,
+              "isPlayable": true,
+              "playabilityReason": "PLAYABLE",
+              "isExplicit": false,
+              "isNineteenPlus": false,
+              "contentRatings": {
+                "labels": []
+              },
+              "audioPreview": {
+                "url": "https://p.scdn.co/mp3-preview/40a780b231e5ed130483bec7917b6c9a4f8a4708"
+              },
+              "isMusicVideo": false,
+              "hasVideo": false,
+              "videoPreview": null,
+              "videoThumbnailImage": null,
+              "relatedEntityUri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt",
+              "visualIdentity": {
+                "image": [
+                  {
+                    "url": "https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e02255e131abc1410833be95673",
+                    "maxHeight": 300,
+                    "maxWidth": 300
+                  },
+                  {
+                    "url": "https://image-cdn-ak.spotifycdn.com/image/ab67616d00004851255e131abc1410833be95673",
+                    "maxHeight": 64,
+                    "maxWidth": 64
+                  },
+                  {
+                    "url": "https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b273255e131abc1410833be95673",
+                    "maxHeight": 640,
+                    "maxWidth": 640
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "notFound": {
+    "props": {
+      "pageProps": {
+        "status": 404,
+        "title": "Page not found",
+        "description": "We can’t seem to find the page you are looking for.",
+        "links": [
+          {
+            "href": "https://open.spotify.com",
+            "title": "Home",
+            "isPrimaryStyle": true
+          },
+          {
+            "href": "https://support.spotify.com/",
+            "title": "Help",
+            "isPrimaryStyle": false
+          }
+        ],
+        "locale": "en",
+        "rtl": false
+      }
+    }
+  }
+}

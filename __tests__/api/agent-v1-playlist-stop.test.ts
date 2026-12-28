@@ -464,8 +464,8 @@ describe('POST /queue/playlist with Spotify', () => {
     expect(unplayed().at(-1)).toMatchObject({ type: 'Spotify', extractedId: vid('e') });
   });
 
-  it('searches for at most 25, 5 at a time', async () => {
-    answer(range(40), 300);
+  it('searches for at most 50, 5 at a time', async () => {
+    answer(range(60), 300);
     let running = 0;
     let most = 0;
     search.mockImplementation(async (query: string) => {
@@ -475,11 +475,11 @@ describe('POST /queue/playlist with Spotify', () => {
       return { id: vid(query.split(' ')[0]), thumbnail: '' };
     });
     expect(await (await doPlaylist({ url: SPOTIFY_URL })).json()).toMatchObject({
-      added: 25,
+      added: 50,
       totalFound: 300,
     });
-    expect(spotify).toHaveBeenCalledWith('abc123', undefined, { maxTracks: 25 });
-    expect(search).toHaveBeenCalledTimes(25);
+    expect(spotify).toHaveBeenCalledWith('abc123', undefined, { maxTracks: 50 });
+    expect(search).toHaveBeenCalledTimes(50);
     expect(most).toBe(5);
   });
 

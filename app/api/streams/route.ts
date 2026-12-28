@@ -7,20 +7,14 @@ const youtubesearchapi = require('youtube-search-api');
 import { YT_REGEX, SPOTIFY_TRACK_REGEX } from '@/app/lib/utils';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
-import { getSpotifyApi, getUserSpotifyApi } from '@/app/lib/spotify';
+import { getSpotifyTrack } from '@/app/lib/playlistResolve';
 import { isRateLimited } from '@/app/lib/rateLimit';
 import { getStreamRole } from '@/app/lib/getSessionRole';
 import { hasPermission } from '@/app/lib/permissions';
 import { notifyRoomChanged } from '@/app/lib/roomState';
-import { getValidSpotifyToken } from '@/app/lib/spotifyToken';
-import type { SpotifyTrack, YouTubeVideoDetails, YouTubeThumbnail } from '@/types';
+import type { YouTubeVideoDetails, YouTubeThumbnail } from '@/types';
 import { logger } from '@/lib/logger';
 import { resolveVideoUrl } from '@/app/lib/ytdlp';
-
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const spotifyUrlInfoFn = require('spotify-url-info');
-const spotifyUrlInfo = spotifyUrlInfoFn(fetch);
-const getTracks = spotifyUrlInfo.getTracks;
 
 const CreateStreamSchema = z.object({
   creatorId: z.string(),
@@ -176,88 +170,17 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const userId = session.user?.id;
-
       logger.info(`🎧 Fetching details for Spotify track: ${spotifyId}`);
-
-      const token = await getValidSpotifyToken(userId as string);
-      if (!token) {
-        return NextResponse.json(
-          {
-            message: 'Spotify account not connected',
-            code: 'SPOTIFY_NOT_CONNECTED',
-          },
-          { status: 400 },
-        );
-      }
-
-      let track: SpotifyTrack | null = null;
-
-      // 1. Try User Linked Token (from spotifyToken helper)
-      try {
-        logger.info('📡 Trying Linked Spotify Token for track fetch');
-        const userApi = getUserSpotifyApi(token);
-        if (userApi) {
-          const res = await withTimeout(userApi.getTrack(spotifyId), EXTERNAL_API_TIMEOUT_MS);
-          track = res.body as unknown as SpotifyTrack;
-
-          logger.info('✅ Track fetched via Linked Token');
-        }
-      } catch (err: unknown) {
-        logger.warn(`⚠️ Linked Token failed for track ${spotifyId}: ${(err as Error).message}`);
-      }
-
-      // 2. Try App Client Credentials if No Linked Token or it failed
-      if (!track) {
-        try {
-          logger.info('📡 Trying Client Credentials for track fetch');
-          const appApi = await getSpotifyApi();
-          if (appApi) {
-            const res = await withTimeout(appApi.getTrack(spotifyId), EXTERNAL_API_TIMEOUT_MS);
-            track = res.body as unknown as SpotifyTrack;
-
-            logger.info('✅ Track fetched via Client Credentials');
-          }
-        } catch (err: unknown) {
-          logger.warn(
-            `⚠️ Client Credentials failed for track ${spotifyId}: ${(err as Error).message}`,
-          );
-        }
-      }
-
-      // 3. Fallback to Scraping
-      if (!track) {
-        try {
-          logger.info('📡 Falling back to SCRAPE for track fetch');
-          const trackUrl = `https://open.spotify.com/track/${spotifyId}`;
-          const scrapedTracks = await withTimeout(getTracks(trackUrl), EXTERNAL_API_TIMEOUT_MS);
-          if (scrapedTracks && scrapedTracks.length > 0) {
-            const t = scrapedTracks[0];
-            track = {
-              name: t.name,
-              artists: t.artists || [{ name: t.artist || 'Unknown Artist' }],
-              album: { images: t.album?.images || [] },
-            } as SpotifyTrack;
-
-            logger.info('✅ Track fetched via Scraping');
-          }
-        } catch (err: unknown) {
-          logger.error(
-            { err: (err as Error).message },
-            '❌ All Spotify track fetch methods failed.',
-          );
-        }
-      }
-
+      const track = await getSpotifyTrack(spotifyId);
       if (!track) {
         return NextResponse.json(
-          { message: 'Failed to fetch Spotify track details from all sources.' },
+          { message: "This Spotify track couldn't be read." },
           { status: 400 },
         );
       }
 
       try {
-        const artistNames = track.artists.map((a: Record<string, unknown>) => a.name).join(', ');
+        const artistNames = track.artists.map((a) => a.name).join(', ');
         title = `${track.name} by ${artistNames}`;
 
         const images = track.album?.images || [];

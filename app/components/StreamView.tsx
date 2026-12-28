@@ -11,7 +11,6 @@ import {
   Star,
   Lock,
   Globe,
-  X,
   RefreshCw,
   Settings,
   Save,
@@ -29,7 +28,6 @@ import {
   YT_REGEX,
   SPOTIFY_TRACK_REGEX,
 } from '@/app/lib/utils';
-import { AnimatePresence, motion } from 'framer-motion';
 
 import ReactPlayer from 'react-player';
 import { usePathname, useRouter } from 'next/navigation';
@@ -187,7 +185,6 @@ export default function StreamView({
   const [shuffle, setShuffle] = useState(false);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [isSavingMetadata, setIsSavingMetadata] = useState(false);
-   const [showSpotifyPrompt, setShowSpotifyPrompt] = useState(false);
    const lastRefreshRef = useRef<number>(0);
   const lastAccessPollRef = useRef<number>(0);
   const MAX_HEARTBEAT_FAILURES = 3;
@@ -356,11 +353,17 @@ export default function StreamView({
           setPlaylistVideos(data.videos);
           setPlaylistTitle(data.title);
           setIsPlaylistModalOpen(true);
+          if (data.truncated) {
+            toast.info(
+              `Only the first ${data.videos.length} songs of a Spotify playlist can be read. If it has more, they are missing here.`,
+              { autoClose: 8000 },
+            );
+          }
           setVideoLink('');
         } catch {
           if (videoLink.match(SPOTIFY_PLAYLIST_REGEX)) {
             toast.error(
-              "Spotify's API policy changes block full playlist import. Paste songs below to add them now, or save them as a reusable playlist from Saved Playlists.",
+              "This Spotify playlist is private or couldn't be read. You can paste its songs below instead.",
               { autoClose: 8000 },
             );
           } else {
@@ -386,11 +389,6 @@ export default function StreamView({
         });
         const data = await res.json();
         if (!res.ok) {
-          if (data.code === 'SPOTIFY_NOT_CONNECTED') {
-            setShowSpotifyPrompt(true);
-            setLoading(false);
-            return;
-          }
           const errorMsg = data.message || 'Failed to add video';
           toast.error(errorMsg);
           addLog('error', `Failed: ${videoLink} - ${errorMsg}`);
@@ -1739,39 +1737,6 @@ export default function StreamView({
                   onSubmit={handleSubmit}
                   onSelectResult={handleSelectSearchResult}
                 />
-
-                <AnimatePresence>
-                  {showSpotifyPrompt && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 10 }}
-                      className="p-4 bg-gray-900 border border-green-800 rounded-2xl flex items-center gap-4 mt-4"
-                    >
-                      <div className="flex-1">
-                        <p className="text-sm font-semibold text-white">
-                          Connect Spotify to use Spotify links
-                        </p>
-                        <p className="text-xs text-gray-400 mt-1">
-                          Required to resolve Spotify track metadata
-                        </p>
-                      </div>
-
-                      <a
-                        href="/api/auth/spotify-connect"
-                        className="bg-green-500 hover:bg-green-600 text-black font-bold px-4 py-2 rounded-xl text-sm transition-colors"
-                      >
-                        Connect
-                      </a>
-                      <button
-                        onClick={() => setShowSpotifyPrompt(false)}
-                        className="text-gray-500 hover:text-gray-300"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
               </div>
 
               <QueueSection
