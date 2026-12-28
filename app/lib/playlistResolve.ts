@@ -319,11 +319,35 @@ const InnerTubeLockupViewModelSchema = z.object({
     .optional(),
 });
 
-const InnerTubeItemSchema = z.object({
+// The older item shape, which YouTube still sends for some playlists.
+const InnerTubePlaylistVideoSchema = z.object({
+  videoId: z.string().optional(),
+  title: z
+    .object({ runs: z.array(z.object({ text: z.string().optional() })).optional() })
+    .optional(),
+  thumbnail: z
+    .object({ thumbnails: z.array(InnerTubeThumbnailSourceSchema).optional() })
+    .optional(),
+});
+
+const InnerTubeVideoItemSchema = z.object({
   lockupViewModel: InnerTubeLockupViewModelSchema.optional(),
+  playlistVideoRenderer: InnerTubePlaylistVideoSchema.optional(),
+});
+
+// In the older shape the section's only item is a list holding the videos.
+const InnerTubeItemSchema = InnerTubeVideoItemSchema.extend({
+  playlistVideoListRenderer: z
+    .object({ contents: z.array(InnerTubeVideoItemSchema).optional() })
+    .optional(),
 });
 
 const InnerTubeBrowseResponseSchema = z.object({
+  metadata: z
+    .object({
+      playlistMetadataRenderer: z.object({ title: z.string().optional() }).optional(),
+    })
+    .optional(),
   header: z
     .object({
       pageHeaderRenderer: z
@@ -418,23 +442,34 @@ export async function fetchYouTubePlaylist(playlistId: string) {
   const rawTitle = header?.content?.pageHeaderViewModel?.title;
   const viewModelTitle =
     typeof rawTitle === 'string' ? rawTitle : rawTitle?.dynamicTextViewModel?.text?.content;
-  const title = header?.pageTitle || viewModelTitle || 'YouTube Playlist';
+  const title =
+    header?.pageTitle ||
+    viewModelTitle ||
+    data.metadata?.playlistMetadataRenderer?.title ||
+    'YouTube Playlist';
 
-  // Extract videos from itemSectionRenderer > lockupViewModel items
+  // Videos are either directly in the section (lockupViewModel) or, in the older
+  // shape, inside a playlistVideoListRenderer (playlistVideoRenderer). Only the
+  // first page is read, which is about 100 videos.
   const tabs = data.contents?.twoColumnBrowseResultsRenderer?.tabs;
   const contents = tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents;
-  const items = contents?.[0]?.itemSectionRenderer?.contents;
+  const items = contents?.[0]?.itemSectionRenderer?.contents?.flatMap(
+    (item) => item.playlistVideoListRenderer?.contents ?? [item],
+  );
 
   if (!items?.length) return null;
 
   const videos = items
     .map((item) => {
-      const vm = item.lockupViewModel;
-      if (!vm) return null;
-      const videoId = vm.contentId;
+      const { lockupViewModel: vm, playlistVideoRenderer: old } = item;
+      const videoId = vm?.contentId || old?.videoId;
       if (!videoId) return null;
-      const videoTitle = vm.metadata?.lockupMetadataViewModel?.title?.content || 'YouTube Video';
-      const sources = vm.contentImage?.thumbnailViewModel?.image?.sources;
+      const videoTitle =
+        vm?.metadata?.lockupMetadataViewModel?.title?.content ||
+        old?.title?.runs?.map((run) => run.text ?? '').join('') ||
+        'YouTube Video';
+      const sources =
+        vm?.contentImage?.thumbnailViewModel?.image?.sources ?? old?.thumbnail?.thumbnails;
       const thumbnail = sources?.[0]?.url || '';
       return {
         id: videoId,
