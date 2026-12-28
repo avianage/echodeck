@@ -13,6 +13,7 @@ import { PATCH as webShuffle } from '@/app/api/streams/shuffle/route';
 import { GET as playerState } from '@/app/api/agent/v1/player-state/route';
 import { POST as advance } from '@/app/api/agent/v1/player/advance/route';
 import { GET as webNext } from '@/app/api/streams/next/route';
+import { getPlayerState } from '@/app/lib/roomState';
 import { API_KEY_SCOPES, generateApiKey } from '@/app/lib/apiKeyCrypto';
 import { prismaClient } from '@/app/lib/db';
 import { getStreamRole } from '@/app/lib/getSessionRole';
@@ -291,7 +292,7 @@ describe('POST /skip', () => {
       isPaused: false,
       shuffle: false,
       queueLength: 1,
-      next: [{ id: 'b', title: 'Title b' }],
+      next: [{ id: 'b', extractedId: 'v-b', title: 'Title b' }],
     });
     expect(tracks.find((t) => t.id === 'c')).toMatchObject({ played: true, isLive: true });
     expect(tracks.find((t) => t.id === 'a')).toMatchObject({ played: true, isLive: false });
@@ -498,8 +499,6 @@ describe('POST /shuffle', () => {
 });
 
 describe('while shuffle is on', () => {
-  const random = jest.spyOn(Math, 'random');
-  afterAll(() => random.mockRestore());
   beforeEach(() => {
     row!.shuffle = true;
     tracks = [track('a', { played: true }), ...'bcde'.split('').map((id) => track(id))];
@@ -509,26 +508,31 @@ describe('while shuffle is on', () => {
   it('can pick any waiting track of this room that is not blocked, ignoring votes', async () => {
     blocked = ['v-c'];
     tracks[1].votes = 9;
-    const picked = [];
-    for (const value of [0, 0.34, 0.99]) {
-      tracks.forEach((t) => (t.played = t.id === 'a'));
-      row!.streamId = 'a';
-      random.mockReturnValue(value);
-      picked.push((await (await doSkip()).json()).current.id);
+    const picks: Record<string, number> = {};
+    for (let i = 0; i < 300; i++) {
+      row!.streamId = `current-${i}`;
+      const [next] = (await getPlayerState(ROOM)).next;
+      picks[next.id] = (picks[next.id] ?? 0) + 1;
     }
-    expect(picked).toEqual(['b', 'd', 'e']);
+    expect(Object.keys(picks).sort()).toEqual(['b', 'd', 'e']);
+    expect(Math.min(...Object.values(picks))).toBeGreaterThan(70); // about 100 each
   });
 
-  it('plays every track once, then stops', async () => {
-    random.mockReturnValue(0.5);
+  it('plays every track once, each as announced, then stops', async () => {
     const played = [];
     let current = 'a';
+    let announced = (await (await doState()).json()).next;
     for (;;) {
       const state = await (await doAdvance({ finishedStreamId: current })).json();
       if (!state.current) break;
       current = state.current.id;
+      expect(announced).toEqual([
+        { id: current, extractedId: `v-${current}`, title: `Title ${current}` },
+      ]);
+      announced = state.next;
       played.push(current);
     }
+    expect(announced).toEqual([]);
     expect(played.sort()).toEqual(['b', 'c', 'd', 'e']);
     expect(row).toMatchObject({ shuffle: true, streamId: null });
   });
@@ -538,12 +542,20 @@ describe('while shuffle is on', () => {
     expect((await (await doSkip()).json()).current).toBeNull();
   });
 
-  it('says so instead of showing an order', async () => {
-    expect(await (await doState()).json()).toMatchObject({
-      shuffle: true,
-      queueLength: 4,
-      next: [],
-    });
+  it('keeps its pick when other tracks are removed, and replaces a removed one', async () => {
+    const next = async () => (await getPlayerState(ROOM)).next[0].id;
+    const pick = await next();
+    const others = tracks.filter((t) => t.userId === ROOM && !t.played && t.id !== pick);
+    tracks = tracks.filter((t) => t !== others[0]);
+    expect(await next()).toBe(pick);
+    tracks = tracks.filter((t) => t.id !== pick);
+    expect(others.slice(1).map((t) => t.id)).toContain(await next());
+  });
+
+  it('says so, and shows only the next track', async () => {
+    const state = await (await doState()).json();
+    expect(state).toMatchObject({ shuffle: true, queueLength: 4 });
+    expect(state.next).toHaveLength(1);
     const queue = await (await listQueue(request('queue', 'GET'))).json();
     expect(queue.shuffle).toBe(true);
     expect(queue.queue).toHaveLength(4);
@@ -562,7 +574,6 @@ describe('while shuffle is on', () => {
 
   it('skips once when the web asks twice at the same time', async () => {
     (getServerSession as jest.Mock).mockResolvedValue({ user: { id: 'owner' } });
-    random.mockReturnValueOnce(0).mockReturnValueOnce(0.99); // different picks
     const next = () => webNext(new NextRequest(`http://localhost/x?creatorId=${ROOM}`));
     const results = await Promise.all([next(), next()]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);

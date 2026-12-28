@@ -37,7 +37,8 @@ describe('config', () => {
         commandRateLimit: 5,
         telegramToken: null,
         telegramUserId: null,
-        pollIntervalMs: 2500,
+        pollIntervalMs: 1500,
+        preloadAfterSeconds: 10,
         emptyGraceSeconds: 300,
         idleLeaveSeconds: 300,
         queueExpireHours: 72,
@@ -74,7 +75,8 @@ describe('config', () => {
       'https://u:p@x.test',
       'x',
     ],
-    POLL_INTERVAL_MS: ['1999', '0', 'fast', '2500.5', '60001'],
+    POLL_INTERVAL_MS: ['1499', '0', 'fast', '2500.5', '60001'],
+    PRELOAD_AFTER_SECONDS: ['-1', '10s', '3601'],
     QUEUE_EXPIRE_HOURS: ['-1', '1.5', '3d', '8761'],
     IDLE_LEAVE_SECONDS: ['0', '59', '5m', '86401'],
     DISCORD_ANNOUNCE_CHANNEL_ID: ['#music', '12'],
@@ -142,17 +144,43 @@ describe('config', () => {
     const elsewhere = path.resolve('..', '..', 'secrets', 'cookies.txt');
     const config = loadConfig({
       ...ENV,
-      POLL_INTERVAL_MS: '2000',
+      POLL_INTERVAL_MS: '1500',
+      PRELOAD_AFTER_SECONDS: '0',
       EMPTY_GRACE_SECONDS: '0',
       ECHODECK_BASE_URL: 'https://example.test/',
       YTDLP_COOKIES_FILE: elsewhere,
     });
-    assert.equal(config.pollIntervalMs, 2000);
+    assert.equal(config.pollIntervalMs, 1500);
+    assert.equal(config.preloadAfterSeconds, 0);
     assert.equal(config.emptyGraceSeconds, 0);
     assert.equal(config.baseUrl, 'https://example.test');
     assert.equal(config.cookiesFile, elsewhere);
   });
 });
+
+/** Stands in for child_process.spawn, and keeps the children. */
+function fakeSpawn() {
+  const children = [];
+  const spawnImpl = (command, args, options) => {
+    const child = new EventEmitter();
+    Object.assign(child, {
+      pid: 1000 + children.length,
+      command,
+      args,
+      options,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      killed: [],
+      kill(signal) {
+        this.killed.push(signal);
+      },
+    });
+    children.push(child);
+    return child;
+  };
+  return { children, spawnImpl };
+}
 
 describe('extra yt-dlp arguments', () => {
   const parse = (value) => loadConfig({ ...ENV, YTDLP_EXTRA_ARGS: value }).ytdlpExtraArgs;
@@ -308,28 +336,6 @@ describe('audio', () => {
     ]);
   });
 
-  function fakeSpawn() {
-    const children = [];
-    const spawnImpl = (command, args, options) => {
-      const child = new EventEmitter();
-      Object.assign(child, {
-        pid: 1000 + children.length,
-        command,
-        args,
-        options,
-        stdin: new PassThrough(),
-        stdout: new PassThrough(),
-        stderr: new PassThrough(),
-        killed: [],
-        kill(signal) {
-          this.killed.push(signal);
-        },
-      });
-      children.push(child);
-      return child;
-    };
-    return { children, spawnImpl };
-  }
   const start = (spawnImpl) =>
     spawnPipeline({
       videoId: 'dQw4w9WgXcQ',
@@ -418,10 +424,93 @@ describe('voice', () => {
           { onStart() {}, onEnd: resolve },
         );
       });
+      assert.ok(Math.abs(Date.now() - outcome.endedAt) < 5000);
+      delete outcome.endedAt;
       assert.deepEqual(outcome, { failed: true, reason });
       assert.deepEqual(warnings, [`"A" (a) failed: ${reason}`]);
     });
   }
+});
+
+describe('preloading', () => {
+  const song = (id) => ({ id, extractedId: id.padEnd(11, '_'), title: id });
+  const handlers = { onStart() {}, onEnd() {} };
+  function make() {
+    const { children, spawnImpl } = fakeSpawn();
+    const warnings = [];
+    const voice = createVoice({
+      config: { ytdlpPath: 'yt', ffmpegPath: 'ff', cookiesFile: null, ytdlpExtraArgs: [] },
+      log: { info() {}, warn: (line) => warnings.push(line), error() {} },
+      spawnImpl,
+    });
+    /** The songs that yt-dlp was started for, with "x" added once killed. */
+    const pipelines = () =>
+      children
+        .filter((c) => c.command === 'yt')
+        .map((c) => c.args.at(-1).slice(-11, -10) + (c.killed.length ? 'x' : ''));
+    const killedInPairs = () =>
+      children.every((c, i) => c.killed.length > 0 === children[i ^ 1].killed.length > 0);
+    return { voice, children, warnings, pipelines, killedInPairs };
+  }
+
+  it('starts a song once, and playing it uses that', () => {
+    const { voice, pipelines } = make();
+    voice.preload(song('b'));
+    voice.preload(song('b'));
+    voice.play(song('b'), handlers);
+    assert.deepEqual(pipelines(), ['b']);
+    voice.preload(null); // the song that plays isn't a preload any more
+    assert.deepEqual(pipelines(), ['b']);
+    voice.stop();
+    assert.deepEqual(pipelines(), ['bx']);
+  });
+
+  it('kills both programs when another song is preloaded or played, or none, or on leaving', async () => {
+    const { voice, pipelines, killedInPairs } = make();
+    voice.preload(song('b'));
+    voice.preload(song('c'));
+    assert.deepEqual(pipelines(), ['bx', 'c']);
+    voice.play(song('d'), handlers);
+    assert.deepEqual(pipelines(), ['bx', 'cx', 'd']);
+    voice.preload(song('e'));
+    voice.preload(null);
+    voice.preload(song('f'));
+    await voice.leave();
+    assert.deepEqual(pipelines(), ['bx', 'cx', 'd', 'ex', 'fx']);
+    voice.stop();
+    assert.ok(killedInPairs());
+  });
+
+  it('holds a limited amount, without anyone listening', async () => {
+    const { voice, children } = make();
+    voice.preload(song('b'));
+    const { stdout } = children[1];
+    const chunk = Buffer.alloc(1024 * 1024);
+    let sent = 0;
+    while (sent < 50 && stdout.write(chunk)) {
+      sent += 1;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    // PassThrough's own buffer is small, so write() says "wait" at once: use drain instead.
+    for (; sent < 50; sent += 1) {
+      const drained = new Promise((resolve) => stdout.once('drain', () => resolve(true)));
+      stdout.write(chunk);
+      const waited = new Promise((resolve) => setTimeout(resolve, 50, false));
+      if (!(await Promise.race([drained, waited]))) break;
+    }
+    assert.ok(sent >= 7 && sent <= 10, `took ${sent} MB`);
+    voice.preload(null);
+  });
+
+  it('starts over when the preload failed before the song was due', async () => {
+    const { voice, children, warnings, pipelines } = make();
+    voice.preload(song('b'));
+    children[0].emit('close', 1);
+    assert.match(warnings[0], /^Couldn't preload "b" \(b\): yt-dlp exited with 1/);
+    voice.play(song('b'), handlers);
+    assert.deepEqual(pipelines(), ['bx', 'b']);
+    voice.stop();
+  });
 });
 
 describe('announcements', () => {

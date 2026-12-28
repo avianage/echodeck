@@ -779,3 +779,157 @@ describe('shutdown', () => {
     assert.equal(api.calls.length, 1);
   });
 });
+
+describe('preloading', () => {
+  const PRELOAD_MS = 10_000;
+  /** Song a is making sound, with b and c waiting. */
+  async function playing(options = {}) {
+    const env = make({ room: { current: 'a', queue: ['b', 'c'] }, ...options });
+    await env.player.tick();
+    await env.voice.start();
+    env.voice.events.length = 0;
+    return env;
+  }
+  async function preloading(options) {
+    const env = await playing(options);
+    env.clock.t += PRELOAD_MS;
+    await env.player.tick();
+    assert.deepEqual(env.voice.events, ['preload b']);
+    env.voice.events.length = 0;
+    return env;
+  }
+
+  it('gets the next song ready once, after the current one has played for a while', async () => {
+    const { player, voice, clock } = await playing();
+    clock.t += PRELOAD_MS - 1;
+    await player.tick();
+    assert.deepEqual(voice.events, []);
+    clock.t += 1;
+    await player.tick();
+    await player.tick();
+    assert.deepEqual(voice.events, ['preload b']);
+    await voice.end();
+    assert.deepEqual(voice.events, ['preload b', 'play b']); // not dropped in between
+  });
+
+  it('keeps it for a skip', async () => {
+    const { player, api, voice } = await preloading();
+    api.change((room) => (room.current = room.queue.shift()));
+    await player.tick();
+    assert.deepEqual(voice.events, ['stop a', 'play b']);
+  });
+
+  it('replaces it when something else becomes next', async () => {
+    const { player, api, voice } = await preloading();
+    api.change((room) => room.queue.push(track('d')));
+    await player.tick();
+    assert.deepEqual(voice.events, []);
+    api.change((room) => room.queue.reverse());
+    await player.tick();
+    assert.deepEqual(voice.events, ['drop preload', 'preload d']);
+  });
+
+  it('drops it when the queue is cleared, also while paused', async () => {
+    for (const isPaused of [false, true]) {
+      const { player, api, voice } = await preloading();
+      api.change((room) => Object.assign(room, { queue: [], isPaused }));
+      await player.tick();
+      assert.deepEqual(voice.events, [...(isPaused ? ['pause'] : []), 'drop preload']);
+    }
+  });
+
+  it('drops it when the room is stopped, and when leaving', async () => {
+    const stopped = await preloading();
+    stopped.api.change((room) => Object.assign(room, { current: null, queue: [] }));
+    await stopped.player.tick();
+    assert.deepEqual(stopped.voice.events, ['stop a', 'drop preload']);
+
+    const alone = await preloading({ config: { emptyGraceSeconds: 0 } });
+    alone.voice.humans = 0;
+    await alone.player.voiceChanged();
+    assert.deepEqual(alone.voice.events, ['stop a', 'drop preload', 'leave']);
+  });
+
+  it('waits while paused, before there is sound, when off, and for an older EchoDeck', async () => {
+    const paused = await playing();
+    paused.api.change((room) => (room.isPaused = true));
+    const silent = make({ room: { current: 'a', queue: ['b'] } });
+    await silent.player.tick();
+    const off = await playing({ config: { preloadAfterSeconds: 0 } });
+    const older = await playing();
+    const { state } = older.api;
+    older.api.state = function () {
+      const full = state.call(this);
+      return { ...full, next: full.next.map(({ id, title }) => ({ id, title })) };
+    };
+    older.api.change(() => {});
+    for (const { player, voice, clock } of [paused, silent, off, older]) {
+      clock.t += PRELOAD_MS;
+      await player.tick();
+      assert.ok(!voice.events.some((event) => event.startsWith('preload')));
+    }
+  });
+
+  it('plays on when preloading throws', async () => {
+    const { player, voice, clock, lines } = await playing();
+    voice.preload = () => {
+      throw new Error('Not a YouTube video id');
+    };
+    clock.t += PRELOAD_MS;
+    await player.tick();
+    await player.tick();
+    assert.equal(lines.filter((line) => /Couldn't preload/.test(line)).length, 1);
+    await voice.end();
+    assert.deepEqual(voice.events, ['play b']);
+  });
+});
+
+describe('timing in the log', () => {
+  const timings = (lines) =>
+    lines.filter((l) => l.startsWith('info First audio')).map((l) => l.slice(18));
+
+  it('gives the time to load, and the silence since the last song', async () => {
+    const { player, voice, clock, lines } = make({ room: { current: 'a', queue: ['b', 'c'] } });
+    await player.tick();
+    clock.t += 3000;
+    await voice.start();
+    const endedAt = clock.t;
+    clock.t += 200; // yt-dlp's exit, and EchoDeck's answer
+    await voice.end({ endedAt });
+    clock.t += 20;
+    await voice.start({ preloaded: true });
+    assert.deepEqual(timings(lines), [
+      '3000 ms to load',
+      '20 ms to load (preloaded), 220 ms after the last track ended',
+    ]);
+  });
+
+  it('counts songs that would not play as silence, but not a skip or an empty queue', async () => {
+    const { player, api, voice, clock, lines, pass } = make({
+      room: { current: 'a', queue: ['b', 'c', 'd'] },
+    });
+    await player.tick();
+    await voice.start();
+    await voice.end();
+    await voice.end({ failed: true });
+    await pass(RETRY_DELAY_MS);
+    await voice.end({ failed: true });
+    clock.t += 100;
+    await voice.start();
+    assert.equal(
+      timings(lines).at(-1),
+      `100 ms to load, ${RETRY_DELAY_MS + 100} ms after the last track ended`,
+    );
+
+    api.change((room) => (room.current = room.queue.shift()));
+    await player.tick();
+    await voice.start();
+    assert.equal(timings(lines).at(-1), '0 ms to load');
+    await voice.end();
+    clock.t += 60_000;
+    api.change((room) => (room.current = track('e')));
+    await player.tick();
+    await voice.start();
+    assert.equal(timings(lines).at(-1), '0 ms to load');
+  });
+});

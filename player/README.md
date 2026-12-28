@@ -12,7 +12,7 @@ It runs as its own Discord bot, **Echo Player**, and follows the room with an Ec
 | `isPaused` is true | Pauses |
 | Nothing is current | Stops |
 | Nothing is current, songs are waiting, and someone is in the channel | Starts the room (`advance` with `finishedStreamId: null`) |
-| A track ends | Reports it once (`advance` with its id), then plays what EchoDeck says is next |
+| A track ends | Reports it once (`advance` with its id), then plays what EchoDeck says is next. That song is usually [preloaded](#preloading) |
 
 - **Listeners:** bots don't count, including Hermes. With nobody in the channel it doesn't join or start anything. If the channel empties it keeps playing for `EMPTY_GRACE_SECONDS`, then stops and leaves. It comes back when someone joins and a track is current, and starts that track from the beginning.
 - **Idle:** if nothing plays for `IDLE_LEAVE_SECONDS`, because the queue ran out or the room is paused, it leaves even with people in the channel. Playing or resuming a track, `/play` and `/playlist` start the time again. It comes back when a track starts or resumes, from the beginning of the track. If it left while paused, `/play` brings it back but the room stays paused until `/resume`.
@@ -120,7 +120,8 @@ All settings come from the environment. The names are listed in [`.env.example`]
 | `TELEGRAM_ALLOWED_USER_ID` | no | | The one Telegram user who may use it, as a number |
 | `COMMAND_RATE_LIMIT` | no | `5` | Commands per Discord user, or from Telegram, every 10 seconds, 1 to 100 |
 | `ECHODECK_BASE_URL` | no | `https://echodeck.avianage.in` | Must be `https://`, no path |
-| `POLL_INTERVAL_MS` | no | `2500` | 2000 to 60000. The API allows 60 requests a minute per key |
+| `POLL_INTERVAL_MS` | no | `1500` | 1500 to 60000. The API allows 60 requests a minute per key |
+| `PRELOAD_AFTER_SECONDS` | no | `10` | Get the next song ready once this one has played this long, so there is no gap. `0`: never |
 | `EMPTY_GRACE_SECONDS` | no | `300` | How long to stay in an empty channel |
 | `IDLE_LEAVE_SECONDS` | no | `300` | How long to stay with nothing playing, 60 to 86400 |
 | `QUEUE_EXPIRE_HOURS` | no | `72` | Clear waiting songs after this long without activity, up to 8760. `0`: never |
@@ -130,6 +131,14 @@ All settings come from the environment. The names are listed in [`.env.example`]
 | `FFMPEG_PATH` | no | `ffmpeg` | |
 | `YTDLP_COOKIES_FILE` | no | | Absolute path, outside this folder |
 | `YTDLP_EXTRA_ARGS` | no | | Extra yt-dlp options, separated by spaces |
+
+<a id="preloading"></a>**Preloading** downloads and converts the next song while the current one plays, and keeps up to 8 MB of it in memory. If something else becomes next, the player drops it and gets the new one ready. The log shows the effect for every song:
+
+```
+First audio: 21 ms to load (preloaded), 180 ms after the last track ended
+```
+
+To compare, set `PRELOAD_AFTER_SECONDS=0` for a while.
 
 The player refuses to start if a required setting is missing or malformed. Before logging in to Discord it also runs `yt-dlp --version` and `ffmpeg -version`, and refuses to start if either is missing, fails, or takes more than 10 seconds. The log names the setting to check.
 

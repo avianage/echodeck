@@ -131,8 +131,10 @@ export const AgentPlayerStateSchema = z.object({
   shuffle: ShuffleSchema,
   queueLength: z.number().int().describe('Unplayed tracks, including any blocked since queueing'),
   next: z
-    .array(z.object({ id: z.string(), title: z.string() }))
-    .describe('Up to 5 playable tracks in play order. Always empty while shuffle is on'),
+    .array(z.object({ id: z.string(), extractedId: z.string(), title: z.string() }))
+    .describe(
+      'Up to 5 playable tracks in play order, or only the next one while shuffle is on. Can change with the queue',
+    ),
 });
 
 export const AgentStopResponseSchema = AgentPlayerStateSchema.extend({

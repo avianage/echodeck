@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Prisma, Stream } from '@prisma/client';
 import { prismaClient } from '@/app/lib/db';
 import { writeAgentAudit } from '@/app/lib/agentAudit';
@@ -63,24 +64,27 @@ export async function isShuffled(tx: Tx, roomId: string): Promise<boolean> {
   return row?.shuffle ?? false;
 }
 
-/** Any unplayed track that isn't blocked, each as likely as the others. */
-async function findRandomPlayable(tx: Tx, roomId: string): Promise<Stream | null> {
-  const unplayed = { userId: roomId, played: false };
-  const candidates = await tx.stream.findMany({
-    where: unplayed,
-    select: { id: true, extractedId: true },
+/**
+ * The unplayed tracks that aren't blocked, in random order. The order depends
+ * only on the current track, so the next track is known while this one plays
+ * (echo-player preloads it) and it is the one the room then moves to.
+ */
+async function shuffledPlayable(tx: Tx, roomId: string, currentId: string | null) {
+  const unplayed = await tx.stream.findMany({
+    where: { userId: roomId, played: false },
+    select: { id: true, title: true, extractedId: true },
   });
+  const candidates = unplayed.filter((c) => c.id !== currentId);
   const blocked = await blockedIds(
     tx,
     candidates.map((c) => c.extractedId),
   );
-  const playable = candidates.filter((c) => !blocked.has(c.extractedId));
-  while (playable.length > 0) {
-    const [{ id }] = playable.splice(Math.floor(Math.random() * playable.length), 1);
-    const track = await tx.stream.findFirst({ where: { id, ...unplayed } });
-    if (track) return track; // otherwise it was removed from the web meanwhile
-  }
-  return null;
+  const rank = (id: string) => createHash('sha256').update(`${currentId}:${id}`).digest('hex');
+  return candidates
+    .filter((c) => !blocked.has(c.extractedId))
+    .map((track) => ({ track, rank: rank(track.id) }))
+    .sort((a, b) => (a.rank < b.rank ? -1 : 1))
+    .map(({ track }) => track);
 }
 
 /**
@@ -88,7 +92,17 @@ async function findRandomPlayable(tx: Tx, roomId: string): Promise<Stream | null
  * a random one while shuffle is on.
  */
 export async function findNextPlayable(tx: Tx, roomId: string): Promise<Stream | null> {
-  if (await isShuffled(tx, roomId)) return findRandomPlayable(tx, roomId);
+  const room = await tx.currentStream.findUnique({
+    where: { userId: roomId },
+    select: { shuffle: true, streamId: true },
+  });
+  if (room?.shuffle) {
+    for (const { id } of await shuffledPlayable(tx, roomId, room.streamId)) {
+      const track = await tx.stream.findFirst({ where: { id, userId: roomId, played: false } });
+      if (track) return track; // otherwise it was removed from the web meanwhile
+    }
+    return null;
+  }
 
   // Check the blocklist against a small batch of leading candidates instead
   // of pulling the entire blockedVideo table into memory on every skip.
@@ -363,6 +377,7 @@ export async function getPlayerState(userId: string): Promise<AgentPlayerState> 
     where: { userId },
     select: {
       stateVersion: true,
+      streamId: true,
       isPaused: true,
       shuffle: true,
       stream: { select: AGENT_TRACK_SELECT },
@@ -373,9 +388,9 @@ export async function getPlayerState(userId: string): Promise<AgentPlayerState> 
   const where = { userId, played: false };
   const [queueLength, upcoming] = await Promise.all([
     prismaClient.stream.count({ where }),
-    // While shuffled, the next tracks aren't chosen yet, so there is nothing to preview.
+    // While shuffled, only the very next track is known.
     shuffle
-      ? []
+      ? shuffledPlayable(prismaClient, userId, row?.streamId ?? null).then((t) => t.slice(0, 1))
       : prismaClient.stream.findMany({
           where,
           orderBy: PLAY_ORDER,
@@ -400,8 +415,9 @@ export async function getPlayerState(userId: string): Promise<AgentPlayerState> 
     shuffle,
     queueLength,
     next: upcoming
-      .filter((s) => !blocked.has(s.extractedId))
+      // The web's session setup can make a still-unplayed track current.
+      .filter((s) => s.id !== row?.streamId && !blocked.has(s.extractedId))
       .slice(0, NEXT_PREVIEW_LENGTH)
-      .map(({ id, title }) => ({ id, title })),
+      .map(({ id, extractedId, title }) => ({ id, extractedId, title })),
   };
 }
