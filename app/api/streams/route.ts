@@ -400,7 +400,8 @@ export async function POST(req: NextRequest) {
       data: {
         userId: data.creatorId,
         addedById: user.id,
-        url: data.url,
+        // One canonical form, whichever YouTube host or link style was pasted.
+        url: isYt ? `https://www.youtube.com/watch?v=${extractedId}` : data.url,
         extractedId,
         type: streamType,
         title,

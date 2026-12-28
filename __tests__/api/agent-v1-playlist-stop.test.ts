@@ -243,6 +243,9 @@ describe('playlist links', () => {
     [YT_URL, 'Youtube', 'PLsecret123'],
     ['https://youtube.com/watch?v=aaaaaaaaaaa&list=PL_1-2', 'Youtube', 'PL_1-2'],
     ['https://music.youtube.com/playlist?list=OLAK5uy', 'Youtube', 'OLAK5uy'],
+    ['https://music.youtube.com/playlist?list=PL_1-2&si=x', 'Youtube', 'PL_1-2'],
+    ['https://music.youtube.com/playlist?list=RDCLAK5uy_a-b', 'Youtube', 'RDCLAK5uy_a-b'],
+    ['https://music.youtube.com/watch?v=aaaaaaaaaaa&list=PL1', 'Youtube', 'PL1'],
     ['https://youtu.be/aaaaaaaaaaa?list=PL1', 'Youtube', 'PL1'],
     [SPOTIFY_URL, 'Spotify', 'abc123'],
   ])('accepts %s', (url, source, id) => {
@@ -259,6 +262,10 @@ describe('playlist links', () => {
     'https://user:pw@www.youtube.com/playlist?list=PL1',
     'https://www.youtube.com:8443/playlist?list=PL1',
     'https://evil.test/https://open.spotify.com/playlist/abc',
+    'http://music.youtube.com/playlist?list=PL1',
+    'https://music.youtube.com.evil.test/playlist?list=PL1',
+    'https://evilmusic.youtube.com/playlist?list=PL1',
+    'https://music.youtube.com/watch?v=aaaaaaaaaaa',
     'https://www.youtube.com/watch?v=aaaaaaaaaaa',
     'https://www.youtube.com/playlist#?list=PL1',
     'https://open.spotify.com/track/abc',
@@ -286,6 +293,13 @@ describe('playlist links', () => {
 });
 
 describe('POST /queue/playlist', () => {
+  it('reports a list YouTube will not show, such as a radio mix', async () => {
+    youtube.mockResolvedValue(null);
+    const res = await doPlaylist({ url: 'https://music.youtube.com/playlist?list=RDaaaaaaaaaaa' });
+    expect(res.status).toBe(404);
+    expect((await res.json()).message).toMatch(/^Could not load this YouTube playlist/);
+  });
+
   it("adds the tracks to the key's own room, in playlist order after the queue", async () => {
     tracks[2].createdAt = new Date(Date.now() + 60_000); // queued "later" than now
     const res = await doPlaylist();
