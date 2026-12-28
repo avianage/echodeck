@@ -99,6 +99,8 @@ model Stream {
   played        Boolean        @default(false)
   playedTs      DateTime?
   createdAt     DateTime       @default(now())
+  // Place in the queue as last shuffled; null if added since. See app/lib/playOrder.ts.
+  position      Int?
   isPublic      Boolean        @default(false)
   isLive        Boolean        @default(false)
   startedAt     DateTime?
@@ -111,7 +113,7 @@ model Stream {
   user          User           @relation("user", fields: [userId], references: [id], onDelete: Cascade)
   upvotes       Upvote[]
 
-  @@index([userId, played])
+  @@index([userId, played, position])
 }
 
 model Playlist {
@@ -164,10 +166,10 @@ model CurrentStream {
   mode            String   @default("BROADCAST") // "BROADCAST" | "JAM" — fixed at session start
   slowModeSeconds Int      @default(0) // chat cooldown per non-mod sender; 0 = off, adjustable mid-session
   pinnedMessageId String?
-  // Play the queue in random order, ignoring upvotes. Change it with setShuffle
-  // (app/lib/roomState.ts).
+  // No longer used: shuffling now sets Stream.position. Kept because the previous
+  // version reads it, and a failed deployment goes back to that. Drop it later.
   shuffle         Boolean  @default(false)
-  // Changes whenever the room's track, pause state, shuffle or queue does; polled by
+  // Changes whenever the room's track, pause state or queue does; polled by
   // echo-player. Bump it with bumpStateVersion (app/lib/roomState.ts).
   stateVersion    Int      @default(1)
   stream          Stream?  @relation(fields: [streamId], references: [id])

@@ -24,7 +24,7 @@ It runs as its own Discord bot, **Echo Player**, and follows the room with an Ec
 
 ## Queue expiry
 
-When songs have been waiting for `QUEUE_EXPIRE_HOURS` (default 72) with the player out of the voice channel and no activity, it removes them, as `/clear` does, and turns shuffle off. The current song stays. It needs `ECHODECK_CONTROL_KEY`; `QUEUE_EXPIRE_HOURS=0` turns it off.
+When songs have been waiting for `QUEUE_EXPIRE_HOURS` (default 72) with the player out of the voice channel and no activity, it removes them, as `/clear` does. The current song stays. It needs `ECHODECK_CONTROL_KEY`; `QUEUE_EXPIRE_HOURS=0` turns it off.
 
 - **Activity** is a song starting, resuming or being queued, on the website too; any command it carries out, from Discord or Telegram; and the player joining or leaving the voice channel.
 - It checks at startup and then every hour, so songs can stay up to an hour longer. It never clears anything while it is in the voice channel, or while EchoDeck isn't answering.
@@ -41,10 +41,10 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 | `/playlist url` | Adds the songs of a YouTube or Spotify playlist, as many as fit | required |
 | `/queue` | Shows the first 10 songs and the total | |
 | `/nowplaying` | Shows the current song | |
-| `/status` | Shows what is playing or paused, the queue length, whether shuffle is on, whether the bot is in the voice channel and with how many people, and its uptime | |
+| `/status` | Shows what is playing or paused, the queue length, whether the bot is in the voice channel and with how many people, and its uptime | |
 | `/skip` | Skips the current song | required |
 | `/pause`, `/resume` | Pauses or resumes | required |
-| `/shuffle [mode]` | Turns shuffle `on` or `off`; without a mode it switches. While it is on, the next song is picked at random and votes are ignored | required |
+| `/shuffle` | Puts the waiting songs in a new random order, a different one each time, and shows the first 5 | required |
 | `/remove position` | Removes the song with that number in `/queue` | required |
 | `/clear` | Removes every waiting song; the current one keeps playing | required |
 | `/stop` | Stops the music, empties the queue and leaves the voice channel | required |
@@ -55,8 +55,8 @@ Optional. They are on when `ECHODECK_CONTROL_KEY` is set. Without it the player 
 - Run only one copy of the bot. With two, each command is answered by whichever is first, and the other logs `another process answered it first`.
 - `/playlist` can take up to 20 seconds. It says how many songs were skipped and why: blocked, already queued, not found, queue full, or over EchoDeck's limit for one playlist.
 - `/playlist`, `/clear`, `/stop` and `/shuffle` need an EchoDeck version with `POST /queue/playlist`, `DELETE /queue`, `POST /stop` and `POST /shuffle`.
-- While shuffle is on, `/queue` says that its order isn't the play order. `/clear` and `/stop` leave shuffle as it is.
-- `/remove` uses the list you last saw with `/queue` for 5 minutes, so it can't remove a different song because the queue moved. After that it uses the current queue.
+- `/queue` shows the order the songs play in, also after `/shuffle`. Upvoted songs still come first, and songs added later go to the end.
+- `/remove` uses the list you last saw with `/queue` for 5 minutes, so it can't remove a different song because the queue moved. After that, or after `/shuffle`, it uses the current queue.
 - Everyone in the server can use them unless you set `DISCORD_ALLOWED_USER_IDS` or `DISCORD_COMMAND_CHANNEL_ID`.
 
 ## Telegram
@@ -68,7 +68,7 @@ Optional. Lets one person control the same room from a private Telegram chat, wi
 3. Set `ECHODECK_CONTROL_KEY` as well, as for the slash commands, and restart the player. The log says `Telegram control is on`.
 4. Open your new bot in Telegram and press **Start**. It answers with the list of commands.
 
-The commands are `/play <song link or search words>`, `/playlist <playlist link>`, `/queue`, `/now` (or `/nowplaying`), `/status`, `/skip`, `/pause`, `/resume`, `/shuffle [on|off]`, `/remove <number>`, `/clear`, `/stop` and `/help`. They do the same as the slash commands and also appear in Telegram's command menu.
+The commands are `/play <song link or search words>`, `/playlist <playlist link>`, `/queue`, `/now` (or `/nowplaying`), `/status`, `/skip`, `/pause`, `/resume`, `/shuffle`, `/remove <number>`, `/clear`, `/stop` and `/help`. They do the same as the slash commands and also appear in Telegram's command menu.
 
 - Only private messages from that one person are read. Anyone else, groups and edited messages get no answer and no log line.
 - The Discord channel isn't told what was done from Telegram, except when the player leaves.

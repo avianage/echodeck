@@ -328,10 +328,10 @@ const routes: ApiRoute[] = [
     query: ['q'],
   },
   {
-    method: 'patch',
+    method: 'post',
     path: '/api/streams/shuffle',
     auth: 'session',
-    summary: 'Turn shuffle on or off in a room',
+    summary: "Put a room's waiting tracks in a new random order",
     requestSchema: 'genericJson',
   },
   {
@@ -474,7 +474,7 @@ const agentRoutes: AgentRoute[] = [
     method: 'get',
     path: '/api/agent/v1/queue',
     scope: 'queue:read',
-    summary: "List unplayed tracks in the key's own room, in play order unless shuffle is on",
+    summary: "List unplayed tracks in the key's own room, in play order",
     success: { status: '200', description: 'Queue', schema: AgentQueueResponseSchema },
   },
   {
@@ -586,9 +586,9 @@ const agentRoutes: AgentRoute[] = [
     method: 'post',
     path: '/api/agent/v1/shuffle',
     scope: 'playback:control',
-    summary: 'Turn shuffle on or off, or toggle it; it stays that way until changed',
+    summary: 'Put the waiting tracks in a new random order; upvoted ones still come first',
     body: { schema: AgentShuffleSchema, optional: true },
-    success: { status: '200', description: 'New setting', schema: AgentShuffleResponseSchema },
+    success: { status: '200', description: 'New order', schema: AgentShuffleResponseSchema },
     errors: { '400': 'Invalid body' },
   },
   {

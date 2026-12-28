@@ -96,7 +96,7 @@ export async function GET(req: NextRequest) {
     await lockRoom(tx, creatorId);
     const previous = await tx.currentStream.findUnique({ where: { userId: creatorId } });
     if (fromStreamId && previous?.streamId && previous.streamId !== fromStreamId) return false;
-    // While shuffled, two skips at once pick different tracks, so the guard on
+    // Two skips at once can pick different tracks if the order changes, so the guard on
     // `played` below isn't enough: only advance from the track seen above.
     if (!requestedStreamId && (previous?.streamId ?? null) !== (currentStream?.streamId ?? null)) {
       return false;

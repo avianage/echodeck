@@ -11,6 +11,7 @@ export type Permission =
   | 'queue:remove:own'
   | 'queue:remove:any'
   | 'queue:clear'
+  | 'queue:shuffle'
   | 'playback:skip'
   | 'playback:pause'
   | 'playback:play'
@@ -39,6 +40,7 @@ const STREAM_ROLE_PERMISSIONS: Record<StreamRole, Permission[]> = {
     'queue:remove:own',
     'queue:remove:any',
     'queue:clear',
+    'queue:shuffle',
     'playback:skip',
     'playback:pause',
     'playback:play',
@@ -65,6 +67,7 @@ const STREAM_ROLE_PERMISSIONS: Record<StreamRole, Permission[]> = {
     'queue:remove:own',
     'queue:remove:any',
     'queue:clear',
+    'queue:shuffle',
     'playback:skip',
     'playback:pause',
     'playback:play',
@@ -81,6 +84,7 @@ const STREAM_ROLE_PERMISSIONS: Record<StreamRole, Permission[]> = {
     'queue:add',
     'queue:remove:own',
     'queue:remove:any',
+    'queue:shuffle',
     'playback:skip',
     'vote:cast',
     'session:ban:stream',

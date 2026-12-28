@@ -135,16 +135,13 @@ export function createControlApi({ baseUrl, controlKey, fetchImpl = fetch, now =
     request(path, { method: 'POST', body: JSON.stringify(body), ...options });
 
   return {
-    /**
-     * The unplayed tracks and whether shuffle is on. They are in play order only
-     * while it is off. An older EchoDeck doesn't send shuffle.
-     */
+    /** The unplayed tracks, in play order. */
     async queue() {
-      const { queue, shuffle = false } = await request('/queue');
+      const { queue } = await request('/queue');
       if (!Array.isArray(queue) || !queue.every(isTrack)) {
         throw new ApiError('EchoDeck sent an unexpected queue');
       }
-      return { queue, shuffle };
+      return queue;
     },
 
     /** Adds the track that matches a link or search text, and returns it. */
@@ -187,11 +184,13 @@ export function createControlApi({ baseUrl, controlKey, fetchImpl = fetch, now =
     /** Ends the current track and empties the queue. Returns the new player state. */
     stop: async () => checked(await post('/stop', {})),
 
-    /** Turns shuffle on or off, or toggles it if enabled is undefined. Returns the new setting. */
-    async shuffle(enabled) {
-      const { shuffle } = await post('/shuffle', { enabled });
-      if (typeof shuffle !== 'boolean') throw new ApiError('EchoDeck sent an unexpected result');
-      return shuffle;
+    /** Puts the waiting tracks in a new random order. Returns how many, and the first 10. */
+    async shuffle() {
+      const { shuffled, next } = await post('/shuffle', {});
+      if (!Number.isInteger(shuffled) || !Array.isArray(next) || !next.every(isTrack)) {
+        throw new ApiError('EchoDeck sent an unexpected result');
+      }
+      return { shuffled, next };
     },
 
     /** action is "pause" or "resume". Returns the new player state. */

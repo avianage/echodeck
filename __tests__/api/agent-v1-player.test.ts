@@ -7,13 +7,10 @@ import { POST as skip } from '@/app/api/agent/v1/skip/route';
 import { POST as playback } from '@/app/api/agent/v1/playback/route';
 import { POST as shuffleRoute } from '@/app/api/agent/v1/shuffle/route';
 import { GET as listQueue } from '@/app/api/agent/v1/queue/route';
-import { GET as nowPlaying } from '@/app/api/agent/v1/now-playing/route';
-import { POST as stop } from '@/app/api/agent/v1/stop/route';
-import { PATCH as webShuffle } from '@/app/api/streams/shuffle/route';
+import { POST as webShuffle } from '@/app/api/streams/shuffle/route';
 import { GET as playerState } from '@/app/api/agent/v1/player-state/route';
 import { POST as advance } from '@/app/api/agent/v1/player/advance/route';
 import { GET as webNext } from '@/app/api/streams/next/route';
-import { getPlayerState } from '@/app/lib/roomState';
 import { API_KEY_SCOPES, generateApiKey } from '@/app/lib/apiKeyCrypto';
 import { prismaClient } from '@/app/lib/db';
 import { getStreamRole } from '@/app/lib/getSessionRole';
@@ -46,6 +43,7 @@ type Track = {
   extractedId: string;
   played: boolean;
   votes: number;
+  position?: number;
   createdAt: number;
   [column: string]: unknown;
 };
@@ -55,7 +53,6 @@ type Row = {
   currentTime: number;
   updatedAt: Date;
   stateVersion: number;
-  shuffle?: boolean;
   mode?: string;
 };
 
@@ -95,8 +92,13 @@ function installFakeDb() {
       return [];
     },
     $executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+      if (sql.join('').includes('"position" =')) {
+        const [ids, room] = values as [string[], string];
+        const found = tracks.filter((t) => t.userId === room && ids.includes(t.id));
+        found.forEach((t) => (t.position = ids.indexOf(t.id) + 1));
+        return found.length;
+      }
       if (!row || values.at(-1) !== ROOM) return 0;
-      if (sql.join('').includes('"shuffle" =')) row.shuffle = values[0] as boolean;
       row.stateVersion++;
       return 1;
     },
@@ -145,7 +147,12 @@ function installFakeDb() {
       findMany: async ({ where, take = Infinity, skip: offset = 0 }: any) =>
         tracks
           .filter((t) => matches(t, where))
-          .sort((a, b) => b.votes - a.votes || a.createdAt - b.createdAt)
+          .sort(
+            (a, b) =>
+              b.votes - a.votes ||
+              (a.position ?? 1e9) - (b.position ?? 1e9) ||
+              a.createdAt - b.createdAt,
+          )
           .slice(offset, offset + take)
           .map((t) => ({ ...t, _count: { upvotes: t.votes } })),
       create: async ({ data }: any) => {
@@ -290,7 +297,6 @@ describe('POST /skip', () => {
         type: 'Youtube',
       },
       isPaused: false,
-      shuffle: false,
       queueLength: 1,
       next: [{ id: 'b', extractedId: 'v-b', title: 'Title b' }],
     });
@@ -452,141 +458,117 @@ describe('GET /player-state', () => {
 });
 
 describe('POST /shuffle', () => {
-  it('turns shuffle on and off, and toggles it without a body', async () => {
+  const state = async () => (await doState()).json();
+  const listed = async () => {
+    const { queue } = await (await listQueue(request('queue', 'GET'))).json();
+    return queue.map((t: { id: string }) => t.id);
+  };
+  const ids = (list: { id: string }[]) => list.map((t) => t.id);
+  beforeEach(() => {
+    tracks = [track('a', { played: true }), ...'bcdefghijklm'.split('').map((id) => track(id))];
+    tracks.push(track('x', { userId: 'someone-else' }));
+  });
+
+  it('gives the waiting tracks a new order each time, and plays the current one on', async () => {
     const { updatedAt } = row!;
-    const settings = [];
-    for (const body of [{ enabled: true }, undefined, {}, { enabled: false }]) {
-      const res = await doShuffle(body);
+    let before = await listed();
+    for (let i = 1; i <= 5; i++) {
+      const res = await doShuffle();
       expect(res.status).toBe(200);
-      settings.push(await res.json());
+      const { shuffled, next } = await res.json();
+      const after = await listed();
+      expect(after).not.toEqual(before);
+      expect([...after].sort()).toEqual('bcdefghijklm'.split(''));
+      expect(shuffled).toBe(12);
+      expect(ids(next)).toEqual(after.slice(0, 10));
+      expect(ids((await state()).next)).toEqual(after.slice(0, 5));
+      // Viewers use updatedAt as the playback clock.
+      expect(row).toMatchObject({ stateVersion: 10 + i, updatedAt, streamId: 'a' });
+      before = after;
     }
-    expect(settings.map((s) => s.shuffle)).toEqual([true, false, true, false]);
-    expect(settings[0]).toEqual({ shuffle: true });
-    // Viewers use updatedAt as the playback clock.
-    expect(row).toMatchObject({ stateVersion: 14, updatedAt, streamId: 'a' });
-    expect(audit).toHaveLength(4);
+    const waiting = tracks.filter((t) => t.userId === ROOM && !t.played);
+    expect(waiting.map((t) => t.position).sort((a, b) => a! - b!)).toEqual(
+      Array.from({ length: 12 }, (_, i) => i + 1),
+    );
+    expect(tracks.find((t) => t.id === 'a')!.position).toBeUndefined();
+    expect(tracks.find((t) => t.id === 'x')!.position).toBeUndefined();
+    expect(audit).toHaveLength(5);
     expect(audit[0]).toEqual({
       keyId: apiKeyRecord.id,
       userId: ROOM,
-      action: 'shuffle:set',
+      action: 'queue:shuffle',
       streamId: null,
     });
-    expect(broadcastToStream).toHaveBeenNthCalledWith(1, ROOM, {
-      type: 'shuffle_changed',
-      shuffle: true,
-    });
+    expect(broadcastToStream).toHaveBeenLastCalledWith(ROOM, { type: 'queue_shuffled' });
   });
 
-  it('changes nothing when it is already set that way', async () => {
-    expect(await (await doShuffle({ enabled: false })).json()).toEqual({ shuffle: false });
+  it('plays exactly the order it shows', async () => {
+    await doShuffle();
+    const order = await listed();
+    const played = [];
+    let current = 'a';
+    for (;;) {
+      const [announced] = (await state()).next;
+      const after = await (await doAdvance({ finishedStreamId: current })).json();
+      expect(after.current?.id).toBe(announced?.id);
+      if (!after.current) break;
+      current = after.current.id;
+      played.push(current);
+    }
+    expect(played).toEqual(order);
+  });
+
+  it('puts upvoted tracks first, and tracks added later last', async () => {
+    tracks.find((t) => t.id === 'm')!.votes = 1;
+    await doShuffle();
+    tracks.push(track('0', { createdAt: 1 })); // older than all, but added since
+    const order = await listed();
+    expect([order[0], order.at(-1)]).toEqual(['m', '0']);
+  });
+
+  it('leaves out a current track that is not marked as played yet', async () => {
+    tracks[0].played = false;
+    expect((await (await doShuffle()).json()).shuffled).toBe(12);
+    expect(tracks[0].position).toBeUndefined();
+  });
+
+  it.each([0, 1])('changes nothing with %i waiting', async (count) => {
+    tracks = tracks.slice(0, 1 + count);
+    const body = await (await doShuffle()).json();
+    expect([body.shuffled, body.next.length]).toEqual([count, count]);
     expect(row!.stateVersion).toBe(10);
     expect(audit).toEqual([]);
     expect(broadcastToStream).not.toHaveBeenCalled();
   });
 
-  it('works in a room that has never played, which needs a row only to turn it on', async () => {
+  it('works in a room that has never played', async () => {
     row = null;
-    await doShuffle({ enabled: false });
+    expect((await (await doShuffle({})).json()).shuffled).toBe(12);
     expect(row).toBeNull();
-    await doShuffle();
-    expect(row).toMatchObject({ shuffle: true, streamId: null });
   });
 
-  it.each([{ enabled: 'yes' }, { enable: true }])('rejects %j', async (body) => {
-    expect((await doShuffle(body)).status).toBe(400);
+  it('rejects the setting it used to take', async () => {
+    expect((await doShuffle({ enabled: false })).status).toBe(400);
     expect(row!.stateVersion).toBe(10);
   });
 });
 
-describe('while shuffle is on', () => {
-  beforeEach(() => {
-    row!.shuffle = true;
-    tracks = [track('a', { played: true }), ...'bcde'.split('').map((id) => track(id))];
-    tracks.push(track('x', { userId: 'someone-else' }));
-  });
-
-  it('can pick any waiting track of this room that is not blocked, ignoring votes', async () => {
-    blocked = ['v-c'];
-    tracks[1].votes = 9;
-    const picks: Record<string, number> = {};
-    for (let i = 0; i < 300; i++) {
-      row!.streamId = `current-${i}`;
-      const [next] = (await getPlayerState(ROOM)).next;
-      picks[next.id] = (picks[next.id] ?? 0) + 1;
-    }
-    expect(Object.keys(picks).sort()).toEqual(['b', 'd', 'e']);
-    expect(Math.min(...Object.values(picks))).toBeGreaterThan(70); // about 100 each
-  });
-
-  it('plays every track once, each as announced, then stops', async () => {
-    const played = [];
-    let current = 'a';
-    let announced = (await (await doState()).json()).next;
-    for (;;) {
-      const state = await (await doAdvance({ finishedStreamId: current })).json();
-      if (!state.current) break;
-      current = state.current.id;
-      expect(announced).toEqual([
-        { id: current, extractedId: `v-${current}`, title: `Title ${current}` },
-      ]);
-      announced = state.next;
-      played.push(current);
-    }
-    expect(announced).toEqual([]);
-    expect(played.sort()).toEqual(['b', 'c', 'd', 'e']);
-    expect(row).toMatchObject({ shuffle: true, streamId: null });
-  });
-
-  it('picks nothing when everything is blocked', async () => {
-    blocked = ['v-b', 'v-c', 'v-d', 'v-e'];
-    expect((await (await doSkip()).json()).current).toBeNull();
-  });
-
-  it('keeps its pick when other tracks are removed, and replaces a removed one', async () => {
-    const next = async () => (await getPlayerState(ROOM)).next[0].id;
-    const pick = await next();
-    const others = tracks.filter((t) => t.userId === ROOM && !t.played && t.id !== pick);
-    tracks = tracks.filter((t) => t !== others[0]);
-    expect(await next()).toBe(pick);
-    tracks = tracks.filter((t) => t.id !== pick);
-    expect(others.slice(1).map((t) => t.id)).toContain(await next());
-  });
-
-  it('says so, and shows only the next track', async () => {
-    const state = await (await doState()).json();
-    expect(state).toMatchObject({ shuffle: true, queueLength: 4 });
-    expect(state.next).toHaveLength(1);
-    const queue = await (await listQueue(request('queue', 'GET'))).json();
-    expect(queue.shuffle).toBe(true);
-    expect(queue.queue).toHaveLength(4);
-    expect(await (await nowPlaying(request('now-playing', 'GET'))).json()).toMatchObject({
-      shuffle: true,
-      nowPlaying: { id: 'a' },
-    });
-  });
-
-  it('stays on after /stop', async () => {
-    expect(await (await stop(request('stop', 'POST'))).json()).toMatchObject({
-      shuffle: true,
-      queueLength: 0,
-    });
-  });
-
-  it('skips once when the web asks twice at the same time', async () => {
-    (getServerSession as jest.Mock).mockResolvedValue({ user: { id: 'owner' } });
-    const next = () => webNext(new NextRequest(`http://localhost/x?creatorId=${ROOM}`));
-    const results = await Promise.all([next(), next()]);
-    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
-    expect(tracks.filter((t) => t.played)).toHaveLength(2);
-  });
+it('skips once when the web asks twice at the same time', async () => {
+  tracks.push(track('d'), track('e'));
+  (getServerSession as jest.Mock).mockResolvedValue({ user: { id: 'owner' } });
+  const before = tracks.filter((t) => t.played).length;
+  const next = () => webNext(new NextRequest(`http://localhost/x?creatorId=${ROOM}`));
+  const results = await Promise.all([next(), next()]);
+  expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+  expect(tracks.filter((t) => t.played)).toHaveLength(before + 1);
 });
 
-describe('PATCH /api/streams/shuffle', () => {
+describe('POST /api/streams/shuffle', () => {
   let user = 0;
-  const change = (body: unknown = { creatorId: ROOM, enabled: true }) =>
+  const change = (body: unknown = { creatorId: ROOM }) =>
     webShuffle(
       new NextRequest('http://localhost/api/streams/shuffle', {
-        method: 'PATCH',
+        method: 'POST',
         body: JSON.stringify(body),
       }),
     );
@@ -594,13 +576,13 @@ describe('PATCH /api/streams/shuffle', () => {
     (getServerSession as jest.Mock).mockResolvedValue({ user: { id: `web-${++user}` } });
   });
 
-  // The same rule as for skipping: jam members share playback control.
+  // Unlike skipping, not for jam members.
   it.each([
     ['OWNER', 'BROADCAST', 200],
     ['CREATOR', 'BROADCAST', 200],
     ['MODERATOR', 'BROADCAST', 200],
     ['MEMBER', 'BROADCAST', 403],
-    ['MEMBER', 'JAM', 200],
+    ['MEMBER', 'JAM', 403],
     ['GUEST', 'JAM', 403],
     ['BANNED', 'JAM', 403],
   ])('answers a %s in a %s room with %i', async (role, mode, status) => {
@@ -608,20 +590,19 @@ describe('PATCH /api/streams/shuffle', () => {
     row!.mode = mode;
     const res = await change();
     expect(res.status).toBe(status);
-    expect(row!.shuffle ?? false).toBe(status === 200);
     expect(row!.stateVersion).toBe(status === 200 ? 11 : 10);
     expect(audit).toEqual([]);
   });
 
   it('needs a session and a valid body', async () => {
-    expect((await change({ creatorId: ROOM })).status).toBe(400);
+    expect((await change({})).status).toBe(400);
     (getServerSession as jest.Mock).mockResolvedValue(null);
     expect((await change()).status).toBe(401);
     expect(row!.stateVersion).toBe(10);
   });
 
   it('is rate limited', async () => {
-    for (let i = 0; i < 20; i++) expect((await change()).status).toBe(200);
+    expect((await change()).status).toBe(200);
     expect((await change()).status).toBe(429);
   });
 });

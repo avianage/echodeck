@@ -25,9 +25,8 @@ interface QueueSectionProps {
   currentUserId: string | null;
   creatorId: string;
   canPlayNow?: boolean;
-  shuffle: boolean;
   canShuffle: boolean;
-  onShuffleChange: (enabled: boolean) => Promise<void>;
+  onShuffle: () => void;
   onVote: (id: string, isUpvote: boolean) => void;
   onRemove: (streamId: string) => void;
   onPlayNow?: (streamId: string) => void;
@@ -38,25 +37,14 @@ export function QueueSection({
   currentUserId,
   creatorId,
   canPlayNow,
-  shuffle,
   canShuffle,
-  onShuffleChange,
+  onShuffle,
   onVote,
   onRemove,
   onPlayNow,
 }: QueueSectionProps) {
   const [votingIds, setVotingIds] = useState<Set<string>>(new Set());
   const [playingNowId, setPlayingNowId] = useState<string | null>(null);
-  const [changingShuffle, setChangingShuffle] = useState(false);
-
-  const handleShuffleClick = async () => {
-    setChangingShuffle(true);
-    try {
-      await onShuffleChange(!shuffle);
-    } finally {
-      setChangingShuffle(false);
-    }
-  };
 
   const handlePlayNowClick = async (id: string) => {
     if (playingNowId) return;
@@ -95,21 +83,15 @@ export function QueueSection({
           <Button
             variant="ghost"
             size="sm"
-            aria-pressed={shuffle}
-            disabled={changingShuffle}
-            onClick={handleShuffleClick}
-            className={shuffle ? 'text-green-500' : 'text-gray-400'}
+            onClick={onShuffle}
+            title="Put the queue in a new random order. Upvoted songs still play first."
+            className="text-gray-400"
           >
             <Shuffle className="mr-1.5 h-4 w-4" />
             Shuffle
           </Button>
         )}
       </div>
-      {shuffle && (
-        <p className="text-sm text-gray-400">
-          Shuffle on: songs play in random order, whatever their place or votes here.
-        </p>
-      )}
       {queue.length <= 0 ? (
         <Card className="bg-gray-900/30 border-gray-800 border-dashed text-white">
           <CardContent className="p-8 flex items-center justify-center opacity-50">
@@ -118,12 +100,15 @@ export function QueueSection({
         </Card>
       ) : (
         <div className="space-y-3 max-h-[300px] sm:max-h-[400px] lg:max-h-[500px] overflow-y-auto pr-2 custom-scrollbar">
-          {queue.map((video) => (
+          {queue.map((video, index) => (
             <Card
               key={video.id}
               className="bg-white/5 border-white/5 hover:bg-white/10 transition-colors"
             >
               <CardContent className="p-3 flex items-center gap-4">
+                <span className="w-6 flex-shrink-0 text-right text-xs tabular-nums text-gray-500">
+                  {index + 1}
+                </span>
                 <div className="w-16 h-10 sm:w-20 sm:h-12 relative flex-shrink-0">
                   {video.extractedId ? (
                     <Image
