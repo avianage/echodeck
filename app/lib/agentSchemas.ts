@@ -34,7 +34,7 @@ export const AgentPlaylistResponseSchema = z.object({
     .number()
     .int()
     .describe(
-      'Tracks in the playlist (for YouTube, on its first page of about 100). Those past the per-request limit are in neither added nor skipped',
+      'Tracks in the playlist (only its first 100 or so can be read). Those past the per-request limit are in neither added nor skipped',
     ),
   queueLength: z.number().int().describe('Unplayed tracks after the add'),
   titles: z.array(z.string()).describe('The first 5 titles added'),

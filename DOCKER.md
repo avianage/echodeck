@@ -6,7 +6,7 @@ This guide covers building and running EchoDeck in production using plain Docker
 
 - Docker installed on the host machine.
 - A running PostgreSQL instance (external or on the same host).
-- Google and Spotify Developer app credentials.
+- Google Developer app credentials. Spotify ones are optional: they are only for signing in with or connecting Spotify.
 - A Resend account for transactional emails.
 
 ---
@@ -33,8 +33,8 @@ RESEND_API_KEY="your-resend-api-key"
 | `NEXTAUTH_SECRET`       | Random secret — `openssl rand -base64 32`    |
 | `GOOGLE_CLIENT_ID`      | Google OAuth Client ID                       |
 | `GOOGLE_CLIENT_SECRET`  | Google OAuth Client Secret                   |
-| `SPOTIFY_CLIENT_ID`     | Spotify Developer App Client ID              |
-| `SPOTIFY_CLIENT_SECRET` | Spotify Developer App Client Secret          |
+| `SPOTIFY_CLIENT_ID`     | Optional. Spotify Developer App Client ID    |
+| `SPOTIFY_CLIENT_SECRET` | Optional. Spotify Developer App Secret       |
 | `RESEND_API_KEY`        | Resend API key for transactional emails      |
 | `ALLOW_OWNER_CREATION`  | Build-time arg — `true` on first deploy only |
 

@@ -23,7 +23,7 @@ interface SavedPlaylistsPanelProps {
 // "Saved/swappable queues": a creator can save the current live queue as a
 // named playlist, then later load a different saved playlist to replace it.
 // Also supports creating a playlist directly from pasted song names/links —
-// the workaround for Spotify blocking full playlist-track access (see
+// the way to import a private Spotify playlist, for example (see
 // app/lib/playlistResolve.ts's resolveMixedTrackLines).
 // Scoped to the signed-in user's own playlists via session on the API side.
 // creatorId is only used for the "Add to Queue" action, so a moderator

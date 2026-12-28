@@ -32,7 +32,7 @@
 ### Streams
 
 - **Collaborative Queue**: Viewers can upvote/downvote tracks to dynamically prioritize playback (route: `/api/streams/[streamId]/vote`).
-- **Playlist Import**: Batch import full Spotify or YouTube playlists into the active queue via YouTube's InnerTube API and Spotify Web API (route: `/api/streams/playlist`).
+- **Playlist Import**: Batch import full Spotify or YouTube playlists into the active queue via YouTube's InnerTube API and Spotify's public pages (route: `/api/streams/playlist`).
 - **Stream Title**: Creators can set a custom display title for their session (route: `/api/streams/metadata`).
 - **Stream Visibility**: Toggle streams between public and private at any time (route: `/api/streams/[streamId]/visibility`).
 - **Fix-Video**: Automatically re-resolves broken or region-locked videos to working alternatives (route: `/api/streams/fix-video`).
@@ -86,7 +86,7 @@
 - **Role derivation strategy**: The `OWNER` account is created securely using the `ALLOW_OWNER_CREATION` environment variable during the first deployment.
 - **Stream lifecycle**: A stream's active state and sync are strictly gated by the creator's presence heartbeat. A missed heartbeat within `HEARTBEAT_TIMEOUT_MS` marks the stream inactive.
 - **Auth flow**: Hybrid approach using passwordless magic links (via Resend) combined with optional Spotify account linking for creator tools.
-- **Playlist resolution**: YouTube playlists are fetched via YouTube's InnerTube API (`/youtubei/v1/browse`) to avoid dependency on brittle page scraping. Spotify playlists resolve through the Spotify Web API with a scraping fallback.
+- **Playlist resolution**: YouTube playlists are fetched via YouTube's InnerTube API (`/youtubei/v1/browse`) to avoid dependency on brittle page scraping. Public Spotify playlists and tracks are read from Spotify's embed pages, which need no credentials but show only a playlist's first 100 tracks. The Spotify Web API is used only for the rest of a long playlist or a private one, with the user's connected account.
 - **Guest discovery**: To increase conversions, guest discovery displays blurred cards with an inline sign-in modal rather than hard-blocking access to the page.
 - **Sync strategy**: Real-time session state is delivered via native Server-Sent Events (SSE). The server maintains an active SSE connection per stream session and pushes `sync` and `keepalive` events. A database polling fallback runs alongside SSE to handle reconnections and brief disconnects.
 - **Soft deletes**: User accounts use `deletedAt` for soft deletion, allowing cascaded cleanup before permanent removal.
@@ -102,8 +102,8 @@
 | `NEXTAUTH_SECRET` | Randomly generated secret for NextAuth session cookie encryption. |
 | `GOOGLE_CLIENT_ID` | Google OAuth application Client ID. |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth application Client Secret. |
-| `SPOTIFY_CLIENT_ID` | Spotify Developer App Client ID. |
-| `SPOTIFY_CLIENT_SECRET` | Spotify Developer App Client Secret. |
+| `SPOTIFY_CLIENT_ID` | Optional. Spotify Developer App Client ID, for signing in with or connecting Spotify. Not needed for Spotify links. |
+| `SPOTIFY_CLIENT_SECRET` | Optional, with the ID. Spotify Developer App Client Secret. |
 | `RESEND_API_KEY` | API key for transactional email delivery (magic links). |
 | `ALLOW_OWNER_CREATION` | Feature flag (`true`/`false`) to allow first-time OWNER account registration. |
 | `ENABLE_API_DOCS` | Feature flag (`true`/`false`) to expose Swagger UI at `/api/docs`. |
@@ -131,7 +131,7 @@
 | `RATE_LIMIT_AGENT` | `60` | Max `/api/agent/v1` requests per API key per window. |
 | `RATE_LIMIT_AGENT_WINDOW_SECONDS` | `60` | Length of the agent rate-limit window in seconds. |
 | `AGENT_PLAYLIST_MAX_TRACKS` | `50` | Max tracks taken from one playlist by `POST /api/agent/v1/queue/playlist`. |
-| `AGENT_PLAYLIST_MAX_SPOTIFY_TRACKS` | `25` | Same, for Spotify playlists, where each track needs a YouTube search. Never more than `AGENT_PLAYLIST_MAX_TRACKS`. |
+| `AGENT_PLAYLIST_MAX_SPOTIFY_TRACKS` | `50` | Same, for Spotify playlists, where each track needs a YouTube search. Never more than `AGENT_PLAYLIST_MAX_TRACKS`. |
 
 ### Agent API Keys
 
@@ -155,7 +155,7 @@ A key's scopes are fixed: to change them, create a new key and revoke the old on
 
 **Player loop:** poll `GET /player-state?sinceVersion=<last version>` every 2 seconds or slower; the default limit is 60 requests per minute per key. When `current` is null and `queueLength` is above 0, call `POST /player/advance` with `{ "finishedStreamId": null }` to start, once per `version`: if every waiting track is blocked, it changes nothing. When a track ends, call it with that track's id. Repeating either call is safe. Changes made through the API are recorded in `AgentAuditLog`.
 
-**Playlists:** `POST /queue/playlist` with `{ "url": "https://..." }` takes a YouTube or Spotify playlist link and adds its first tracks, as many as fit in the queue. It skips blocked videos and ones already waiting, and reports counts for each. Tracks past the per-request limit are left out. It can take up to about 20 seconds, so give the client a longer timeout than that. For YouTube only the first page (about 100 tracks) is read, and private playlists don't work.
+**Playlists:** `POST /queue/playlist` with `{ "url": "https://..." }` takes a YouTube or Spotify playlist link and adds its first tracks, as many as fit in the queue. It skips blocked videos and ones already waiting, and reports counts for each. Tracks past the per-request limit are left out. It can take up to about 20 seconds, so give the client a longer timeout than that. Only a playlist's first 100 or so tracks can be read, and private playlists don't work.
 
 **Shuffle:** `POST /shuffle` with `{ "enabled": true }` or `false` sets it; without `enabled` it toggles. While it is on, each next track is picked at random and upvotes are ignored, so `next` in the player state is empty and the order of `GET /queue` means nothing. Clearing and stopping don't change it. It belongs to the room's session: ending the stream, or closing the creator's stream page, resets it to off.
 

@@ -101,8 +101,9 @@ export async function loadPlaylist(link: PlaylistLink): Promise<LoadedPlaylist> 
       };
     }
 
-    // Each Spotify track needs its own YouTube search, hence the lower limit.
-    const limit = Math.min(maxTracks, positiveIntEnv('AGENT_PLAYLIST_MAX_SPOTIFY_TRACKS', 25));
+    // Each Spotify track needs its own YouTube search, hence the separate limit.
+    // 50 take about 7 seconds.
+    const limit = Math.min(maxTracks, positiveIntEnv('AGENT_PLAYLIST_MAX_SPOTIFY_TRACKS', 50));
     const playlist = await deadline.race(
       getAllSpotifyPlaylistTracks(link.id, undefined, { maxTracks: limit }),
     );

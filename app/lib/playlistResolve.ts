@@ -1,6 +1,12 @@
 import { z } from 'zod';
+import type SpotifyWebApi from 'spotify-web-api-node';
 import { getSpotifyApi, getUserSpotifyApi } from '@/app/lib/spotify';
-import type { SpotifyTrack } from '@/types/spotify';
+import {
+  EMBED_TRACK_LIMIT,
+  fetchSpotifyPlaylistPublic,
+  fetchSpotifyTrackPublic,
+  type SpotifyTrackInfo,
+} from '@/app/lib/spotifyPublic';
 import { logger } from '@/lib/logger';
 
 // Unlike YT_REGEX/SPOTIFY_TRACK_REGEX (app/lib/utils.ts), which are anchored
@@ -143,10 +149,8 @@ async function resolveYouTubeLinkLine(videoId: string): Promise<ResolvedMixedTra
 
 async function resolveSpotifyLinkLine(spotifyId: string): Promise<ResolvedMixedTrack | null> {
   try {
-    const api = await getSpotifyApi();
-    if (!api) return null;
-    const res = await api.getTrack(spotifyId);
-    const track = res.body;
+    const track = await getSpotifyTrack(spotifyId);
+    if (!track) return null;
     const artistNames = track.artists.map((a) => a.name).join(', ');
     const title = `${track.name} by ${artistNames}`;
 
@@ -193,15 +197,26 @@ export async function resolveMixedTrackLines(lines: string[]): Promise<ResolvedM
   return resolved.filter((v): v is NonNullable<typeof v> => v !== null);
 }
 
-/** `maxTracks` stops fetching pages once that many are loaded; `total` is always the full count. */
+/**
+ * A Spotify playlist's tracks. Reads the public page first, which needs no
+ * credentials but shows at most 100 tracks. Spotify's own API is only used for
+ * what that page can't give: a connected user's private playlist, or the rest
+ * of a long one; and as a last resort, with the app's credentials if there are any.
+ *
+ * `maxTracks` stops fetching pages once that many are loaded. `total` is the
+ * full count, or if `truncated`, only the number of tracks that could be read.
+ */
 async function getAllSpotifyPlaylistTracks(
   playlistId: string,
   sessionAccessToken?: string,
   { maxTracks = Infinity }: { maxTracks?: number } = {},
-) {
-  const _allTracks: SpotifyTrack[] = [];
-  const _title = 'Spotify Playlist';
-
+): Promise<{
+  title: string | null;
+  tracks: Array<{ track?: SpotifyTrackInfo } | null>;
+  total: number;
+  truncated: boolean;
+  error: string | null;
+}> {
   // helper to fetch via an API instance
   const tryApi = async (api: {
     getPlaylist: (id: string) => Promise<unknown>;
@@ -213,7 +228,7 @@ async function getAllSpotifyPlaylistTracks(
     const playlistTitle = response?.body?.name || 'Spotify Playlist';
 
     const tracksRes = (await api.getPlaylistTracks(playlistId)) as {
-      body?: { items?: Array<{ track?: SpotifyTrack } | null> | null; total?: number } | null;
+      body?: { items?: Array<{ track?: SpotifyTrackInfo } | null> | null; total?: number } | null;
     } | null;
     const tracks = tracksRes?.body?.items ?? [];
     const total = tracksRes?.body?.total ?? tracks.length;
@@ -224,7 +239,7 @@ async function getAllSpotifyPlaylistTracks(
 
     while (fetchedTracks.length < Math.min(total, maxTracks)) {
       const page = (await api.getPlaylistTracks(playlistId, { limit, offset })) as {
-        body?: { items?: Array<{ track?: SpotifyTrack } | null> | null; total?: number } | null;
+        body?: { items?: Array<{ track?: SpotifyTrackInfo } | null> | null; total?: number } | null;
       } | null;
       const pageItems = page?.body?.items ?? [];
       fetchedTracks.push(...pageItems);
@@ -234,58 +249,58 @@ async function getAllSpotifyPlaylistTracks(
     return { title: playlistTitle, tracks: fetchedTracks, total };
   };
 
-  // 1. Try User Access Token if available
-  if (sessionAccessToken) {
+  const viaApi = async (name: string, getApi: () => Promise<SpotifyWebApi | null>) => {
     try {
-
-      logger.info(`📡 Trying User Token for playlist: ${playlistId}`);
-      const userApi = getUserSpotifyApi(sessionAccessToken);
-      if (userApi) {
-        const result = await tryApi(userApi);
-
-        logger.info(`✅ Success via User Token!`);
-        return { ...result, error: null };
-      }
+      const api = await getApi();
+      return api && { ...(await tryApi(api)), truncated: false, error: null };
     } catch (err: unknown) {
-
-      logger.warn(`⚠️ User Token failed (possibly expired): ${(err as Error).message}`);
+      logger.warn(`⚠️ ${name} failed for playlist ${playlistId}: ${(err as Error).message}`);
+      return null;
     }
+  };
+  const viaUser = () =>
+    viaApi('User Token', async () =>
+      sessionAccessToken ? getUserSpotifyApi(sessionAccessToken) : null,
+    );
+
+  const page = await fetchSpotifyPlaylistPublic(playlistId);
+  if (page) {
+    const wantsMore = page.mayHaveMore && maxTracks > EMBED_TRACK_LIMIT;
+    const full = wantsMore ? await viaUser() : null;
+    if (full) return full;
+    return {
+      title: page.title,
+      tracks: page.tracks.map((track) => ({ track })),
+      total: page.tracks.length,
+      truncated: page.mayHaveMore,
+      error: null,
+    };
   }
 
-  // 2. Try App Client Credentials
-  try {
+  const result = (await viaUser()) ?? (await viaApi('Client Credentials', getSpotifyApi));
+  if (result) return result;
 
-    logger.info(`📡 Trying Client Credentials for playlist: ${playlistId}`);
-    const appApi = await getSpotifyApi();
-    if (appApi) {
-      const result = await tryApi(appApi);
-
-      logger.info(`✅ Success via Client Credentials!`);
-      return { ...result, error: null };
-    }
-  } catch (err: unknown) {
-
-    logger.warn(`⚠️ Client Credentials failed: ${(err as Error).message}`);
-  }
-
-  // 3. Scraping is NOT a valid fallback for a full playlist: `getTracks()`
-  // only reads Spotify's public oEmbed preview, which exposes a small,
-  // arbitrary sample of tracks — not the playlist's real contents — with no
-  // way to tell "this genuinely is the whole playlist" from "this is a wrong
-  // partial slice of a much bigger one". Both official paths above failing
-  // means Spotify's playlist-track endpoints are currently restricted for
-  // this app (see the Nov 2024 Web API policy changes — full playlist-track
-  // access requires Spotify's Extended Quota Mode approval), not something
-  // scraping can safely paper over. Surface that honestly instead of
-  // silently queuing wrong/incomplete tracks.
-  logger.error(`❌ Spotify playlist fetch failed (both auth methods) for: ${playlistId}`);
+  logger.error(`❌ Spotify playlist could not be read: ${playlistId}`);
   return {
     title: null,
     tracks: [],
     total: 0,
-    error:
-      "Could not load this Spotify playlist — Spotify has restricted full playlist access for this app pending approval. Try again once that's resolved.",
+    truncated: false,
+    error: "This Spotify playlist is private or couldn't be read.",
   };
+}
+
+/** A Spotify track from its public page, else from Spotify's API if there are credentials for it. */
+export async function getSpotifyTrack(trackId: string): Promise<SpotifyTrackInfo | null> {
+  const track = await fetchSpotifyTrackPublic(trackId);
+  if (track) return track;
+  try {
+    const api = await getSpotifyApi();
+    return api ? (await api.getTrack(trackId)).body : null;
+  } catch (err: unknown) {
+    logger.warn(`⚠️ Client Credentials failed for track ${trackId}: ${(err as Error).message}`);
+    return null;
+  }
 }
 
 // Loosely mirrors the InnerTube `browse` response shape used below. Every
